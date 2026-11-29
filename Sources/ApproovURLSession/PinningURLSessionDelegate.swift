@@ -295,10 +295,15 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
                 completionHandler(next)
                 return
             }
+            // the query of a follow-up is the server's, so its values are never looked up as secure
+            // string names, unless the follow-up is the app's own request URL again
+            let appURL = task.originalRequest.flatMap { ApproovService.stripProtection($0).url }
+            let substitutesQuery = appURL != nil && next.url == appURL
             // the token fetch may take a while, so it is not made on the delegate queue
             DispatchQueue.global(qos: .userInitiated).async {
                 let update = ApproovService.updateRequestWithApproov(request: next, sessionConfig: session.configuration,
-                                                                     mutator: ApproovSessionTaskObserver.mutator(for: task))
+                                                                     mutator: ApproovSessionTaskObserver.mutator(for: task),
+                                                                     substitutesQuery: substitutesQuery)
                 switch update.decision {
                 case .ShouldProceed:
                     completionHandler(update.request)

@@ -309,7 +309,7 @@ While Approov protection is on, the package cancels a task before it connects if
 
 ## Redirects
 
-A redirect is protected again for its target. First, the package removes what it added to the previous attempt: the token, trace and signature headers, and the secure strings. So none of them reaches another host, and your redirect delegate sees the request without them. Then the package processes the follow-up as a new request, with a token fetch for the target URL.
+A redirect is protected again for its target. First, the package removes what it added to the previous attempt: the token, trace and signature headers, and the secure strings. So none of them reaches another host, and your redirect delegate sees the request without them. Then the package processes the follow-up as a new request, with a token fetch for the target URL. The package does not substitute query parameters in the follow-up: query values from the server's `Location` are sent as the server wrote them. The only exception is a follow-up to your original request URL.
 
 On a 307 or 308 redirect, URLSession gives the follow-up its body as a stream, which the package does not read. So the package puts the body of the previous attempt back in `httpBody`, and the follow-up gets its `Content-Digest` again. Your redirect delegate sees that body. If your delegate sets a new body stream, the follow-up has no digest.
 
