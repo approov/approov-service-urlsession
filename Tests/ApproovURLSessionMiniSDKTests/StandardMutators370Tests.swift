@@ -49,6 +49,22 @@ final class StandardMutators370Tests: XCTestCase {
         return ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
     }
 
+    private func send(_ request: URLRequest, tokenStatus: String, traceID: String) -> ApproovUpdateResponse {
+        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+            "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"\(tokenStatus)\", \"token\": \"\", \"traceID\": \"\(traceID)\"}}")
+        return ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+    }
+
+    // an http request to the added domain, with a header of the app's own and a secure string placeholder
+    private func cleartextRequest() throws -> URLRequest {
+        var components = try XCTUnwrap(URLComponents(url: targetURL, resolvingAgainstBaseURL: false))
+        components.scheme = "http"
+        var request = URLRequest(url: try XCTUnwrap(components.url))
+        request.setValue("app-value", forHTTPHeaderField: "X-App")
+        request.setValue("api-key", forHTTPHeaderField: "Api-Key")
+        return request
+    }
+
     private func tokenHeader(_ response: ApproovUpdateResponse) -> String? {
         return response.request.value(forHTTPHeaderField: "Approov-Token")
     }
@@ -100,6 +116,42 @@ final class StandardMutators370Tests: XCTestCase {
         }
         ApproovService.setUseApproovStatusIfNoToken(shouldUse: true)
         XCTAssertEqual(tokenHeader(send(tokenStatus: "REJECTED")), "REJECTED")
+    }
+
+    func testACleartextRequestThatProceedsGoesOutAsTheAppWroteIt() throws {
+        ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
+        let app = try cleartextRequest()
+        let signer = ApproovDefaultMessageSigning.combined(decisions: .ALWAYS_PROCEED)
+        for mutator in [ApproovAlwaysProceedMutator.ALWAYS_PROCEED, signer] as [ApproovServiceMutator] {
+            ApproovService.setServiceMutator(mutator)
+            for useStatus in [false, true] {
+                ApproovService.setUseApproovStatusIfNoToken(shouldUse: useStatus)
+                let response = send(app, tokenStatus: "BAD_URL", traceID: "trace-bad-url")
+                let label = "\(mutator), status in the token header \(useStatus)"
+                XCTAssertEqual(response.decision, .ShouldProceed, label)
+                XCTAssertEqual(response.request.url, app.url, label)
+                XCTAssertEqual(response.request.allHTTPHeaderFields ?? [:], app.allHTTPHeaderFields ?? [:], label)
+                XCTAssertEqual(response.request, app, label)
+            }
+        }
+    }
+
+    func testAnHTTPSFailureThatProceedsKeepsItsTokenAndTraceHeaders() {
+        // the evidence a failure status leaves on an https request, and a check that the fake SDK gives the trace ID
+        ApproovService.setServiceMutator(.ALWAYS_PROCEED)
+        let response = send(URLRequest(url: targetURL), tokenStatus: "REJECTED", traceID: "trace-rejected")
+        XCTAssertEqual(response.decision, .ShouldProceed)
+        XCTAssertEqual(tokenHeader(response), "")
+        XCTAssertEqual(response.request.value(forHTTPHeaderField: "Approov-TraceID"), "trace-rejected")
+    }
+
+    func testCloseFailureFailsACleartextRequest() throws {
+        let response = send(try cleartextRequest(), tokenStatus: "BAD_URL", traceID: "trace-bad-url")
+        XCTAssertEqual(response.decision, .ShouldFail)
+        guard case let ApproovError.permanentError(message)? = response.error as? ApproovError else {
+            return XCTFail("expected permanentError, got \(String(describing: response.error))")
+        }
+        XCTAssertTrue(message.hasSuffix("BAD_URL"), message)
     }
 
     func testNeitherAddsAHeaderForAnUnknownURL() {

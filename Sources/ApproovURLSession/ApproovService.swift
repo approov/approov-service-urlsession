@@ -1298,6 +1298,11 @@ public class ApproovService {
             // nothing to add: a host not added to Approov, or a request the mutator sends without headers
             return response
         }
+        if !isHTTPS || status == .badURL {
+            // a cleartext request, or one whose token fetch returned BAD_URL, goes out as the app wrote it:
+            // no token or trace header, no secure string and no signature
+            return response
+        }
 
         // the token and trace headers, holding an empty token or the status name after a failure status
         if shouldAddToken && status != .unknownURL && status != .unprotectedURL {

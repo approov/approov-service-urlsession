@@ -65,10 +65,11 @@ In the table below, "an Approov protected host" means one of the API domains you
 | `UNKNOWN_URL` (host not protected by Approov) | proceeds untouched | same |
 | `NO_APPROOV_SERVICE`, Approov protected host | proceeds with an empty token header (or the status), but no secure strings | same |
 | `NO_NETWORK`, `POOR_NETWORK`, `MITM_DETECTED`, Approov protected host | fails with `ApproovError.networkingError`, which the user can retry. With `setUseApproovStatusIfNoToken(shouldUse: true)` it proceeds with the status in the token header instead | proceeds with an empty token header (or the status), but no secure strings |
-| any other status (`REJECTED`, `INTERNAL_ERROR`, `BAD_URL`, ...), Approov protected host | fails with `ApproovError.permanentError` | proceeds with an empty token header (or the status), but no secure strings |
+| `BAD_URL` (the request is not https), Approov protected host | fails with `ApproovError.permanentError` | proceeds untouched |
+| any other status (`REJECTED`, `INTERNAL_ERROR`, ...), Approov protected host | fails with `ApproovError.permanentError` | proceeds with an empty token header (or the status), but no secure strings |
 | any failure status, host not protected by Approov, or any host before the app has its first Approov configuration | proceeds untouched, and no standard mutator fails it | same |
 
-"The status" in this table means the status name in the token header, after any prefix. A request that goes ahead after a failed token fetch also carries the trace header when the SDK gives a trace ID. It is signed too, if you installed [message signing](#message-signing).
+"The status" in this table means the status name in the token header, after any prefix. A request that goes ahead after a failed token fetch also carries the trace header when the SDK gives a trace ID. It is signed too, if you installed [message signing](#message-signing). A request that is not https goes ahead untouched: no Approov headers, no secure strings and no signature.
 
 `NO_APPROOV_SERVICE` means the app could not reach the Approov service or its failover.
 
