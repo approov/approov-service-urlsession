@@ -32,9 +32,10 @@ final class Signing370Tests: XCTestCase {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
         MiniSDKAttesterProxyController.reset()
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-signing")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
     }
 
     override func tearDown() {

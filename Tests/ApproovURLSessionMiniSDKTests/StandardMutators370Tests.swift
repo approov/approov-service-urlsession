@@ -31,9 +31,10 @@ final class StandardMutators370Tests: XCTestCase {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
         MiniSDKAttesterProxyController.reset()
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-standard-mutators")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
     }
 
     override func tearDown() {

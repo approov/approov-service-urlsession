@@ -35,9 +35,10 @@ final class Classification370Tests: XCTestCase {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
         MiniSDKAttesterProxyController.reset()
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.warning)
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-classification")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
         ApproovService.logSink = { [weak self] level, line in
             guard let self, level == .warning else { return }
             self.lock.lock(); self.warnings.append(line); self.lock.unlock()

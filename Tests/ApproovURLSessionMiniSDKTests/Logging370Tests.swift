@@ -32,9 +32,10 @@ final class Logging370Tests: XCTestCase {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
         MiniSDKAttesterProxyController.reset()
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-logging")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
         ApproovService.logSink = { [weak self] level, line in
             guard let self else { return }
             self.linesLock.lock(); self.lines.append((level, line)); self.linesLock.unlock()

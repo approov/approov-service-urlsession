@@ -30,9 +30,10 @@ final class FetchState370Tests: XCTestCase {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
         MiniSDKAttesterProxyController.reset()
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-fetch-state")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
         MiniSDKAttesterProxyController.clearCallLog()
     }
 
@@ -76,7 +77,7 @@ final class FetchState370Tests: XCTestCase {
         nextFetch("fetchApproovToken", status: "SUCCESS", arc: "ARCBEFORE")
         _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(ApproovService.getLastARC(), "ARCBEFORE")
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-fetch-state-2")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
         XCTAssertEqual(ApproovService.getLastARC(), "")
     }
 
