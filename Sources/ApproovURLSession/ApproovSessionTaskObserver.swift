@@ -72,6 +72,10 @@ public class ApproovSessionTaskObserver: NSObject {
         /// Owning the observation token means observation stops when this registration is
         /// released, with no manual addObserver/removeObserver pairing to get wrong.
         var observation: NSKeyValueObservation?
+        /// Set, under registrationsLock, when the layer starts on the task's request and when it has
+        /// finished with it. A resume between the two is held until the request is ready.
+        var processing = false
+        var done = false
 
         init(pinningSession: URLSession,
              sessionConfig: URLSessionConfiguration,
@@ -167,10 +171,11 @@ public class ApproovSessionTaskObserver: NSObject {
 
     private let TAG = "ApproovSession: "
 
-    // Registrations live on the task objects themselves (see TaskRegistration). This queue
-    // only serialises the read-and-clear, which must be atomic so that a task is processed
-    // exactly once.
-    private let registrationsQueue = DispatchQueue(label: "ApproovSessionTaskObserver.registrations")
+    // Registrations live on the task objects themselves (see TaskRegistration). This lock
+    // guards them and their processing and done flags, so that a task is processed exactly once.
+    // It is never held while a task is suspended or resumed, as those report their state change
+    // to the observation, which takes the lock.
+    private let registrationsLock = NSLock()
 
     /// Atomically registers everything needed to process a task before observing
     /// its initial transition from suspended to running.
@@ -211,14 +216,14 @@ public class ApproovSessionTaskObserver: NSObject {
         registration.observation = observedTask.observe(\.state, options: [.new]) { [weak self] changedTask, _ in
             self?.handleStateChange(of: changedTask, newState: changedTask.state)
         }
-        registrationsQueue.sync {
-            objc_setAssociatedObject(
-                observedTask,
-                &ApproovSessionTaskObserver.registrationKey,
-                registration,
-                .OBJC_ASSOCIATION_RETAIN
-            )
-        }
+        registrationsLock.lock()
+        objc_setAssociatedObject(
+            observedTask,
+            &ApproovSessionTaskObserver.registrationKey,
+            registration,
+            .OBJC_ASSOCIATION_RETAIN
+        )
+        registrationsLock.unlock()
         if let completionHandler {
             // kept for the task's lifetime, as the registration is taken off at the first resume
             objc_setAssociatedObject(observedTask, &ApproovSessionTaskObserver.completionKey, completionHandler,
@@ -238,10 +243,10 @@ public class ApproovSessionTaskObserver: NSObject {
     /// configuration it carries. Used to assert that registrations live and die with their task.
     func registeredSessionConfig(for task: URLSessionTask) -> URLSessionConfiguration? {
         let observedTask = ApproovSessionTaskObserver.observableTask(for: task) ?? task
-        return registrationsQueue.sync {
-            (objc_getAssociatedObject(
-                observedTask, &ApproovSessionTaskObserver.registrationKey) as? TaskRegistration)?.sessionConfig
-        }
+        registrationsLock.lock()
+        defer { registrationsLock.unlock() }
+        return (objc_getAssociatedObject(
+            observedTask, &ApproovSessionTaskObserver.registrationKey) as? TaskRegistration)?.sessionConfig
     }
 
     /// The object whose state changes are reported for this task: the task itself when it is a
@@ -284,19 +289,31 @@ public class ApproovSessionTaskObserver: NSObject {
         return false
     }
 
-    /// Atomically takes the registration off the task. Returns nil if another thread got
-    /// there first, which is what makes processing one-shot.
-    private func takeRegistrationAndStopObserving(for task: URLSessionTask) -> TaskRegistration? {
-        registrationsQueue.sync {
-            let registration = objc_getAssociatedObject(
-                task, &ApproovSessionTaskObserver.registrationKey) as? TaskRegistration
-            if registration != nil {
-                objc_setAssociatedObject(
-                    task, &ApproovSessionTaskObserver.registrationKey, nil, .OBJC_ASSOCIATION_RETAIN)
-            }
-            registration?.observation?.invalidate()
-            registration?.observation = nil
-            return registration
+    /// Takes the registration off the task and stops observing it, once the layer has finished with the
+    /// task or the task was cancelled before its first resume. A state change the task makes after this is
+    /// not the layer's to handle.
+    private func finish(_ task: URLSessionTask, _ registration: TaskRegistration) {
+        registrationsLock.lock()
+        registration.done = true
+        objc_setAssociatedObject(task, &ApproovSessionTaskObserver.registrationKey, nil, .OBJC_ASSOCIATION_RETAIN)
+        registrationsLock.unlock()
+        // outside the lock, as the observation may be reporting a change on another thread
+        registration.observation?.invalidate()
+    }
+
+    /// Holds a task that was resumed again while the layer processes its request, such as by a second
+    /// call to resume(): the task is suspended, and the layer resumes it once the request is protected.
+    /// If the layer finished in the meantime, its resume may have come before this suspend, so the task is
+    /// resumed here.
+    private func holdResume(of task: URLSessionTask, _ registration: TaskRegistration) {
+        task.suspend()
+        registrationsLock.lock()
+        let done = registration.done
+        registrationsLock.unlock()
+        if done {
+            task.resume()
+        } else {
+            ApproovService.log(.debug, "ApproovService: URLSession task \(task.taskIdentifier) resumed while its request is protected, held until it is ready")
         }
     }
 
@@ -321,7 +338,9 @@ public class ApproovSessionTaskObserver: NSObject {
     }
 
     /// Handles a state change reported by the per-task observation installed in observe(task:).
-    /// The registration is taken off the task first, so this runs at most once per task.
+    /// The first resume starts the processing of the request, which runs at most once per task. A
+    /// resume while the request is processed is held, and the registration is kept on the task until
+    /// the layer has finished with it.
     private func handleStateChange(of task: URLSessionTask, newState: URLSessionTask.State) {
         if ApproovSessionTaskObserver.taskLinesEnabled {
             logMessage(
@@ -332,23 +351,29 @@ public class ApproovSessionTaskObserver: NSObject {
             )
         }
 
-        guard let registration = takeRegistrationAndStopObserving(for: task) else {
-            // Never allow a task that has lost its Approov state to continue as an
-            // unprotected request.
-            if task.state == .running {
-                task.cancel()
-            }
-            ApproovService.log(.error, "ApproovService: Missing registration for URLSession task \(task.taskIdentifier)")
+        registrationsLock.lock()
+        guard let registration = objc_getAssociatedObject(
+            task, &ApproovSessionTaskObserver.registrationKey) as? TaskRegistration else {
+            // the layer has finished with the task, and this is a change it made after that
+            registrationsLock.unlock()
             return
         }
-
+        if registration.processing {
+            registrationsLock.unlock()
+            if newState == .running {
+                holdResume(of: task, registration)
+            }
+            return
+        }
         guard newState == .running else {
             // Cancellation before the first resume needs no Approov processing;
-            // URLSession delivers its normal cancellation callback. The registration has
-            // already been taken, so its observation token is released with it and
-            // observation stops here.
+            // URLSession delivers its normal cancellation callback.
+            registrationsLock.unlock()
+            finish(task, registration)
             return
         }
+        registration.processing = true
+        registrationsLock.unlock()
 
         task.suspend()
 
@@ -364,7 +389,9 @@ public class ApproovSessionTaskObserver: NSObject {
         // to it.
         if ApproovSessionTaskObserver.taskDelegateCouldOverridePinning(task) {
             ApproovService.log(.error, "ApproovService: Rejecting URLSession task \(task.taskIdentifier): its task delegate implements urlSession(_:didReceive:completionHandler:) or the redirect callback, and would decide server trust or redirects instead of Approov. Pass the delegate to one of the WithApproov methods, or to ApproovURLSession's initializer, so Approov protection is applied.")
+            // cancelled before the layer finishes, so that a resume held meanwhile cannot start it
             task.cancel()
+            finish(task, registration)
             return
         }
 
@@ -372,6 +399,7 @@ public class ApproovSessionTaskObserver: NSObject {
         // pipeline cannot process it: fetching a token for a wss:// URL fails with "bad url", and
         // running it here would cancel every WebSocket. Resume and leave it alone.
         if registration.guardOnly {
+            finish(task, registration)
             task.resume()
             return
         }
@@ -379,6 +407,7 @@ public class ApproovSessionTaskObserver: NSObject {
         DispatchQueue.global(qos: .userInitiated).async {
             guard let currentRequest = task.currentRequest else {
                 task.cancel()
+                self.finish(task, registration)
                 return
             }
 
@@ -400,12 +429,17 @@ public class ApproovSessionTaskObserver: NSObject {
                 } else {
                     ApproovService.log(.error, "ApproovService: Unable to modify NSURLRequest headers; object instance is of type \(type(of: task).description())")
                 }
+                // finished once the request is updated, so a resume held meanwhile sends the protected request
+                self.finish(task, registration)
                 self.resumeIfSuspended(task)
 
             case .ShouldIgnore:
+                self.finish(task, registration)
                 self.resumeIfSuspended(task)
 
             default:
+                // finished after the task is cancelled, so that a resume held meanwhile cannot start it
+                defer { self.finish(task, registration) }
                 guard task.state == .suspended else {
                     return
                 }
@@ -422,11 +456,10 @@ public class ApproovSessionTaskObserver: NSObject {
         }
     }
 
+    // a task the app resumed again once its request was ready may already be running
     private func resumeIfSuspended(_ task: URLSessionTask) {
         if task.state == .suspended {
             task.resume()
-        } else if task.state != .canceling && task.state != .completed {
-            ApproovService.log(.error, "ApproovService: Task was not in suspended state after Approov processing")
         }
     }
 
