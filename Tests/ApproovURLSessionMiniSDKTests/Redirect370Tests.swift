@@ -370,12 +370,16 @@ final class Redirect370Tests: XCTestCase {
 
     func testARefusedRedirectReportsTheHookErrorToACompletionHandler() throws {
         ApproovService.setServiceMutator(FailTheFollowUp())
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let session = ApproovURLSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var failure: Error?
         var response: URLResponse?
+        var onQueue = false
         session.dataTask(with: try redirect(to: base + "/after-redirect", status: 302)) { _, received, error in
+            onQueue = OperationQueue.current === queue
             response = received
             failure = error
             done.fulfill()
@@ -383,6 +387,7 @@ final class Redirect370Tests: XCTestCase {
         wait(for: [done], timeout: 20)
         XCTAssertEqual((failure as? URLError)?.code, .userAuthenticationRequired, "got \(String(describing: failure))")
         XCTAssertNil(response, "the redirect response was delivered as the result")
+        XCTAssertTrue(onQueue, "the completion handler did not run on the session's delegate queue")
     }
 
     func testARefusedRedirectReportsTheHookErrorToAnAsyncCaller() async throws {

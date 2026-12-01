@@ -21,17 +21,23 @@ import os.log
 /// Type-erased access to a completion gate, used when Approov rejects a request
 /// before URLSession can produce a response.
 protocol ApproovTaskCompletionHandling: AnyObject {
+    /// Completes the handler now with an error, for a task URLSession may never complete.
     func complete(with error: Error)
+    /// Sets the error the handler gets when URLSession completes the task, in place of URLSession's own
+    /// result, such as the cancellation that stops it. The handler then runs on the session's delegate
+    /// queue, as it does for any other result.
+    func fail(with error: Error)
 }
 
-/// Ensures that a URLSession completion handler is invoked at most once. A
-/// rejected request is completed by the observer and then its underlying task is
-/// cancelled; URLSession's later cancellation callback is discarded by this gate.
+/// Ensures that a URLSession completion handler is invoked at most once. A request the
+/// layer rejects is failed with its error and its underlying task is cancelled; URLSession's
+/// cancellation callback then delivers that error in place of the cancellation.
 final class ApproovTaskCompletionGate<Value>: ApproovTaskCompletionHandling, @unchecked Sendable {
     typealias Handler = (Value?, URLResponse?, Error?) -> Void
 
     private let lock = NSLock()
     private var handler: Handler?
+    private var failure: Error?
 
     init(handler: @escaping Handler) {
         self.handler = handler
@@ -41,12 +47,23 @@ final class ApproovTaskCompletionGate<Value>: ApproovTaskCompletionHandling, @un
         lock.lock()
         let handler = self.handler
         self.handler = nil
+        let failure = self.failure
         lock.unlock()
-        handler?(value, response, PinningURLSessionDelegate.pinningError(replacing: error))
+        if let failure {
+            handler?(nil, nil, failure)
+        } else {
+            handler?(value, response, PinningURLSessionDelegate.pinningError(replacing: error))
+        }
     }
 
     func complete(with error: Error) {
         complete(value: nil, response: nil, error: error)
+    }
+
+    func fail(with error: Error) {
+        lock.lock()
+        failure = error
+        lock.unlock()
     }
 }
 
@@ -129,7 +146,8 @@ public class ApproovSessionTaskObserver: NSObject {
     /**
      * Fails a task that the layer stops after it started, such as on a redirect the mutator refuses. The
      * error is kept for the delegate's didCompleteWithError, and a completion handler or async caller gets
-     * it now, ahead of the cancellation or redirect response that ends the task.
+     * it in place of the cancellation or redirect response that ends the task, on the session's delegate
+     * queue. The caller then ends the task.
      *
      * @param task is the task
      * @param error is the error the task fails with
@@ -137,7 +155,7 @@ public class ApproovSessionTaskObserver: NSObject {
     static func fail(_ task: URLSessionTask, with error: Error) {
         recordFailure(error, on: task)
         let observedTask = observableTask(for: task) ?? task
-        (objc_getAssociatedObject(observedTask, &completionKey) as? ApproovTaskCompletionHandling)?.complete(with: error)
+        (objc_getAssociatedObject(observedTask, &completionKey) as? ApproovTaskCompletionHandling)?.fail(with: error)
     }
 
     static func recordFailure(_ error: Error, on task: URLSessionTask) {
@@ -447,10 +465,9 @@ public class ApproovSessionTaskObserver: NSObject {
                 // error rather than the cancellation that stops it
                 let error = updateResponse.error ?? URLError(.unknown)
                 ApproovSessionTaskObserver.recordFailure(error, on: task)
-                registration.completionHandler?.complete(with: error)
-                // Always terminate the underlying task. Completion-based tasks
-                // are protected from the subsequent cancellation callback by the
-                // one-shot gate above.
+                // the completion handler gets the error when URLSession completes the cancelled task, on
+                // the session's delegate queue, in place of the cancellation
+                registration.completionHandler?.fail(with: error)
                 task.cancel()
             }
         }

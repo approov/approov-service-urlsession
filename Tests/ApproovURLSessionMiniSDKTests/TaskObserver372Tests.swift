@@ -92,4 +92,25 @@ final class TaskObserver372Tests: XCTestCase {
         XCTAssertNil(result.body, "the rejected request was sent")
         XCTAssertNotNil(result.error, "the rejected request did not fail")
     }
+
+    /// URLSession runs a completion handler on the session's delegate queue, and so does a task the layer fails.
+    func testARejectedRequestCompletesOnTheDelegateQueue() throws {
+        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+            "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\", \"token\": \"\"}}")
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let session = ApproovURLSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
+        defer { session.invalidateAndCancel() }
+        let done = expectation(description: "request")
+        var onQueue = false
+        var failure: Error?
+        session.dataTask(with: try XCTUnwrap(URL(string: base))) { _, _, error in
+            onQueue = OperationQueue.current === queue
+            failure = error
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 20)
+        XCTAssertTrue(onQueue, "the completion handler did not run on the session's delegate queue")
+        XCTAssertTrue(failure is ApproovError, "the rejection was not reported: \(String(describing: failure))")
+    }
 }

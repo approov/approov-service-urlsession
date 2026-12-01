@@ -311,7 +311,8 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
                     completionHandler(next)
                 default:
                     // the redirect fails the request, which reports the error rather than its cancellation
-                    // or the redirect response: a completion handler or async caller gets it first
+                    // or the redirect response: a completion handler or async caller gets it in their place,
+                    // on the session's delegate queue
                     ApproovSessionTaskObserver.fail(task, with: update.error ?? URLError(.unknown))
                     completionHandler(nil)
                     task.cancel()
