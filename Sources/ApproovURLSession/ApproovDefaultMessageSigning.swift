@@ -892,9 +892,18 @@ class ApproovURLSessionComponentProvider: ComponentProvider {
 
     // @target-uri: the URL exactly as it is sent, which never carries the fragment. An explicit default
     // port stays, because URLSession sends it in the Host header and the backend rebuilds the value from that.
+    // An empty path is sent as "/", so it is signed as "/" too.
     public func getTargetUri() -> String {
         let url = request.url?.absoluteString ?? ""
-        return url.firstIndex(of: "#").map { String(url[..<$0]) } ?? url
+        let target = url.firstIndex(of: "#").map { String(url[..<$0]) } ?? url
+        guard hasEmptyPath() else {
+            return target
+        }
+        // the target is scheme://authority[?query], and an authority never holds a "?"
+        guard let query = target.firstIndex(of: "?") else {
+            return target + "/"
+        }
+        return String(target[..<query]) + "/" + String(target[query...])
     }
 
     public func getRequestTarget() -> String {
@@ -902,9 +911,22 @@ class ApproovURLSessionComponentProvider: ComponentProvider {
         return query.isEmpty ? getPath() : "\(getPath())?\(query)"
     }
 
-    // @path and @query: as written in the URL, never percent-decoded
+    // @path and @query: as written in the URL, never percent-decoded. An empty path is "/", as RFC 9421
+    // section 2.2.6 says and as URLSession sends it.
     public func getPath() -> String {
+        if hasEmptyPath() {
+            return "/"
+        }
         return request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedPath } ?? ""
+    }
+
+    // true if the URL has a host and no path, such as https://api.example.com?a=1
+    private func hasEmptyPath() -> Bool {
+        guard let url = request.url, let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = components.host, !host.isEmpty else {
+            return false
+        }
+        return components.percentEncodedPath.isEmpty
     }
 
     public func getQuery() -> String {

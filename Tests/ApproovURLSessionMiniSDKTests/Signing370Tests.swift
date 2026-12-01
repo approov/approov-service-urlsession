@@ -146,11 +146,19 @@ final class Signing370Tests: XCTestCase {
             ("https://api.example.com:8443/v1", "https://api.example.com:8443/v1"),
             ("http://api.example.com:443/v1", "http://api.example.com:443/v1"),
             ("https://api.example.com/v1%2Fx?q=a%20b#frag", "https://api.example.com/v1%2Fx?q=a%20b"),
+            // an empty path is sent as "/"
+            ("https://api.example.com", "https://api.example.com/"),
+            ("https://api.example.com?a=1#frag", "https://api.example.com/?a=1"),
+            ("https://api.example.com:443?a=1", "https://api.example.com:443/?a=1"),
         ]
         for (sent, signed) in targetUris {
             let sentProvider = ApproovURLSessionComponentProvider(request: URLRequest(url: try XCTUnwrap(URL(string: sent))))
             XCTAssertEqual(sentProvider.getTargetUri(), signed, sent)
         }
+        let emptyPath = ApproovURLSessionComponentProvider(request: URLRequest(url: try XCTUnwrap(URL(string: "https://api.example.com?a=1"))))
+        XCTAssertEqual(emptyPath.getPath(), "/")
+        XCTAssertEqual(emptyPath.getRequestTarget(), "/?a=1")
+        XCTAssertEqual(emptyPath.getQuery(), "a=1")
     }
 
     func testSignatureTimesFollowTheApproovServersClock() throws {
