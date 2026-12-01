@@ -93,6 +93,9 @@ public class ApproovSessionTaskObserver: NSObject {
         /// finished with it. A resume between the two is held until the request is ready.
         var processing = false
         var done = false
+        /// Set, under registrationsLock, before the layer cancels the task for a failure, so that a resume
+        /// held meanwhile never starts it.
+        var failed = false
 
         init(pinningSession: URLSession,
              sessionConfig: URLSessionConfiguration,
@@ -194,6 +197,10 @@ public class ApproovSessionTaskObserver: NSObject {
     // It is never held while a task is suspended or resumed, as those report their state change
     // to the observation, which takes the lock.
     private let registrationsLock = NSLock()
+
+    /// Called in holdResume before the held task is suspended, so that a test can order the processing of
+    /// the request against a second resume.
+    static var holdResumeHookForTesting: (() -> Void)?
 
     /// Atomically registers everything needed to process a task before observing
     /// its initial transition from suspended to running.
@@ -324,12 +331,16 @@ public class ApproovSessionTaskObserver: NSObject {
     /// If the layer finished in the meantime, its resume may have come before this suspend, so the task is
     /// resumed here.
     private func holdResume(of task: URLSessionTask, _ registration: TaskRegistration) {
+        ApproovSessionTaskObserver.holdResumeHookForTesting?()
         task.suspend()
         registrationsLock.lock()
-        let done = registration.done
+        let failed = registration.failed
+        let resume = registration.done && !failed
         registrationsLock.unlock()
-        if done {
+        if resume {
             task.resume()
+        } else if failed {
+            ApproovService.log(.debug, "ApproovService: URLSession task \(task.taskIdentifier) resumed while it is failed, not started")
         } else {
             ApproovService.log(.debug, "ApproovService: URLSession task \(task.taskIdentifier) resumed while its request is protected, held until it is ready")
         }
@@ -458,7 +469,13 @@ public class ApproovSessionTaskObserver: NSObject {
             default:
                 // finished after the task is cancelled, so that a resume held meanwhile cannot start it
                 defer { self.finish(task, registration) }
-                guard task.state == .suspended else {
+                // marked failed first, so that a resume held from now on leaves the task suspended
+                self.registrationsLock.lock()
+                registration.failed = true
+                self.registrationsLock.unlock()
+                // a task resumed again by the app may be running until the held resume suspends it, so it
+                // is cancelled then too
+                guard (task.state == .suspended) || (task.state == .running) else {
                     return
                 }
                 // the request fails alone: the session stays valid, and the task's completion reports the

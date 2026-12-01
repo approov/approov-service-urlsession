@@ -93,6 +93,43 @@ final class TaskObserver372Tests: XCTestCase {
         XCTAssertNotNil(result.error, "the rejected request did not fail")
     }
 
+    /// A rejection that completes while a second resume is between running and its hold leaves the task
+    /// failed: the held resume does not start it, and the completion handler gets the error.
+    func testASecondResumeAsARejectedRequestFailsDoesNotSendIt() throws {
+        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+            "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\", \"token\": \"\"}}")
+        let holding = HoldingMutator()
+        ApproovService.setServiceMutator(holding)
+        let session = ApproovURLSession(configuration: .ephemeral)
+        defer {
+            ApproovSessionTaskObserver.holdResumeHookForTesting = nil
+            session.invalidateAndCancel()
+        }
+        let done = expectation(description: "request")
+        var body: Data?
+        var failure: Error?
+        let task = session.dataTask(with: try XCTUnwrap(URL(string: base))) { data, _, error in
+            body = data
+            failure = error
+            done.fulfill()
+        }
+        task.resume()
+        XCTAssertEqual(holding.entered.wait(timeout: .now() + 10), .success, "the processing did not start")
+
+        // the second resume waits before its hold until the layer has failed the task and finished with it
+        ApproovSessionTaskObserver.holdResumeHookForTesting = {
+            holding.released.signal()
+            let deadline = Date().addingTimeInterval(10)
+            while (ApproovURLSession.taskObserver.registeredSessionConfig(for: task) != nil) && (Date() < deadline) {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+        task.resume()
+        wait(for: [done], timeout: 20)
+        XCTAssertNil(body, "the rejected request was sent")
+        XCTAssertTrue(failure is ApproovError, "the rejection was not reported: \(String(describing: failure))")
+    }
+
     /// URLSession runs a completion handler on the session's delegate queue, and so does a task the layer fails.
     func testARejectedRequestCompletesOnTheDelegateQueue() throws {
         MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
