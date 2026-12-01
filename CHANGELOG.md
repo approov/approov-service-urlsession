@@ -4,7 +4,7 @@ All notable changes to this package will be documented in this file.
 
 The format is based on Keep a Changelog and this project adheres to Semantic Versioning.
 
-## [3.7.1] - 2026-11-30
+## [3.7.1] - 2026-12-01
 
 ### Added
 - `ApproovDefaultMessageSigning.combined()` and `combined(decisions:)` give a signer that adds both the install and the account signature and makes the decisions you pass, for example `ApproovDefaultMessageSigning.combined(decisions: .ALWAYS_PROCEED)`. Pass a mutator that does not sign: if you pass a signer, only its decisions are used. See [message signing](ADVANCED.md#message-signing).
