@@ -265,7 +265,7 @@ public class ApproovService {
             if !config.isEmpty {
                 // Must match the top CHANGELOG entry (in lock-step with Package.swift releaseTAG
                 // and the podspec s.version); bump all three in a PR before tagging a release.
-                Approov.setUserProperty("approov-service-urlsession/3.7.0")
+                Approov.setUserProperty("approov-service-urlsession/3.7.1")
             }
         }
     }
@@ -1190,10 +1190,12 @@ public class ApproovService {
 
     /**
      * Updates a request with Approov as the public form does, deciding it with the given mutator, the one
-     * the request started with, or with the current one if it is nil.
+     * the request started with, or with the current one if it is nil. Query parameters are substituted
+     * only if substitutesQuery is true; a redirect follow-up sets it false for a URL the server chose.
      */
     static func updateRequestWithApproov(request: URLRequest, sessionConfig: URLSessionConfiguration?,
-                                         mutator: ApproovServiceMutator?) -> ApproovUpdateResponse {
+                                         mutator: ApproovServiceMutator?,
+                                         substitutesQuery: Bool = true) -> ApproovUpdateResponse {
         // a request the layer already protected, sent again, is first put back as the app wrote it, so
         // that a substituted secret is never looked up as a key and nothing is added twice
         let request = stripProtection(request)
@@ -1296,6 +1298,11 @@ public class ApproovService {
             // nothing to add: a host not added to Approov, or a request the mutator sends without headers
             return response
         }
+        if !isHTTPS || status == .badURL {
+            // a cleartext request, or one whose token fetch returned BAD_URL, goes out as the app wrote it:
+            // no token or trace header, no secure string and no signature
+            return response
+        }
 
         // the token and trace headers, holding an empty token or the status name after a failure status
         if shouldAddToken && status != .unknownURL && status != .unprotectedURL {
@@ -1332,7 +1339,9 @@ public class ApproovService {
         if isProtectedChannel {
             do {
                 try substituteHeaders(&response.request, headers: allHeaders, mutator: mutator, changes: changes)
-                try substituteQueryParams(&response.request, mutator: mutator, changes: changes)
+                if substitutesQuery {
+                    try substituteQueryParams(&response.request, mutator: mutator, changes: changes)
+                }
             } catch {
                 applyMutatorError(error, response: &response, context: "Secure string substitution")
                 return response
@@ -1617,6 +1626,7 @@ public class ApproovService {
 
     static func resetForTesting() {
         PinningURLSessionDelegate.resetForTesting()
+        ApproovDefaultMessageSigning.resetMissingSignatureLogsForTesting()
         lastARCQueue.sync { lastARC = "" }
         loggingQueue.sync { messageSignatureWarned = false }
         initializerQueue.sync {

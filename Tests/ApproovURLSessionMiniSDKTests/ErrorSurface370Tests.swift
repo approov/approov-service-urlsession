@@ -35,9 +35,10 @@ final class ErrorSurface370Tests: XCTestCase {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
         MiniSDKAttesterProxyController.reset()
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.error)
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-error-surface")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
         ApproovService.logSink = { [weak self] level, line in
             guard let self, level == .error else { return }
             self.lock.lock(); self.errorLines.append(line); self.lock.unlock()

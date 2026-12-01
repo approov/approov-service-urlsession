@@ -28,9 +28,10 @@ final class WebSocketDelegate370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         MiniSDKAttesterProxyController.reset()
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-websocket-delegate")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
     }
 
     override func tearDown() {

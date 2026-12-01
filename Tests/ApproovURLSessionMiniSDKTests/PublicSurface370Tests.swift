@@ -28,8 +28,9 @@ final class PublicSurface370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         MiniSDKAttesterProxyController.reset()
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         resetApproovServiceForTesting()
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-public-surface")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
     }
 
     override func tearDown() {
@@ -79,7 +80,7 @@ final class PublicSurface370Tests: XCTestCase {
         ApproovService.setTokenHeader(header: "Authorization", prefix: "Bearer ")
         ApproovService.setTraceIDHeader(header: nil)
         ApproovService.setUseApproovStatusIfNoToken(shouldUse: true)
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-public-surface-2")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
         XCTAssertEqual(ApproovService.getTokenHeader(), "Approov-Token")
         XCTAssertEqual(ApproovService.getTokenPrefix(), "")
         XCTAssertEqual(ApproovService.getTraceIDHeader(), "Approov-TraceID")

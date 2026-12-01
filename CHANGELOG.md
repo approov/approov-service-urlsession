@@ -4,6 +4,18 @@ All notable changes to this package will be documented in this file.
 
 The format is based on Keep a Changelog and this project adheres to Semantic Versioning.
 
+## [3.7.1] - 2026-12-01
+
+### Added
+- `ApproovDefaultMessageSigning.combined()` and `combined(decisions:)` give a signer that adds both the install and the account signature and makes the decisions you pass, for example `ApproovDefaultMessageSigning.combined(decisions: .ALWAYS_PROCEED)`. Pass a mutator that does not sign: if you pass a signer, only its decisions are used. See [message signing](ADVANCED.md#message-signing).
+
+### Changed
+- On a redirect, query values from the server's `Location` are sent as the server wrote them. The package substitutes query parameters only in your own request URL. This includes a redirect that changes only the path, such as an added trailing slash: the backend then receives the placeholder. Header placeholders are substituted for a protected target as before. See [redirects](ADVANCED.md#redirects).
+- A missing install or account signature is logged as a warning once per process, and a request sent unsigned as an error once per process. Later occurrences are logged at debug level.
+
+### Fixed
+- When the mutator lets a request proceed that is not https, or whose token fetch returns `BAD_URL`, the package sends it as your app wrote it. It adds no Approov token or trace header, no secure strings and no message signature. Your mutator's `handleInterceptorProcessedRequest` is not called for such a request. Under `CLOSE_FAILURE` the request still fails.
+
 ## [3.7.0] - 2026-11-25
 
 Entries marked **Breaking** need a source change.

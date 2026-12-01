@@ -52,12 +52,13 @@ final class Pinning370Tests: XCTestCase {
     }
 
     private func initialize(pins: String? = nil) throws {
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         if let pins {
             MiniSDKAttesterProxyController.loadScenarioJSON(
                 "{\"activeCase\": \"pins\", \"cases\": {\"pins\": {\"protectedDomains\": [\"\(host!)\"], " +
                 "\"pins\": {\"public-key-sha256\": \(pins)}}}}")
         }
-        try ApproovService.initialize(config: validInitialConfig, comment: "reinit-pinning-\(UUID().uuidString)")
+        try ApproovService.initialize(config: validInitialConfig, comment: nil)
     }
 
     // sends a request through a new session and returns the error it completed with

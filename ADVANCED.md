@@ -65,10 +65,11 @@ In the table below, "an Approov protected host" means one of the API domains you
 | `UNKNOWN_URL` (host not protected by Approov) | proceeds untouched | same |
 | `NO_APPROOV_SERVICE`, Approov protected host | proceeds with an empty token header (or the status), but no secure strings | same |
 | `NO_NETWORK`, `POOR_NETWORK`, `MITM_DETECTED`, Approov protected host | fails with `ApproovError.networkingError`, which the user can retry. With `setUseApproovStatusIfNoToken(shouldUse: true)` it proceeds with the status in the token header instead | proceeds with an empty token header (or the status), but no secure strings |
-| any other status (`REJECTED`, `INTERNAL_ERROR`, `BAD_URL`, ...), Approov protected host | fails with `ApproovError.permanentError` | proceeds with an empty token header (or the status), but no secure strings |
+| `BAD_URL` (the request is not https), Approov protected host | fails with `ApproovError.permanentError` | proceeds untouched |
+| any other status (`REJECTED`, `INTERNAL_ERROR`, ...), Approov protected host | fails with `ApproovError.permanentError` | proceeds with an empty token header (or the status), but no secure strings |
 | any failure status, host not protected by Approov, or any host before the app has its first Approov configuration | proceeds untouched, and no standard mutator fails it | same |
 
-"The status" in this table means the status name in the token header, after any prefix. A request that goes ahead after a failed token fetch also carries the trace header when the SDK gives a trace ID. It is signed too, if you installed [message signing](#message-signing).
+"The status" in this table means the status name in the token header, after any prefix. A request that goes ahead after a failed token fetch also carries the trace header when the SDK gives a trace ID. It is signed too, if you installed [message signing](#message-signing). A request that is not https goes ahead untouched: no Approov headers, no secure strings and no signature.
 
 `NO_APPROOV_SERVICE` means the app could not reach the Approov service or its failover.
 
@@ -100,7 +101,7 @@ The signer, `ApproovDefaultMessageSigning`, adds RFC 9421 message signatures to 
 
 Message signing is **off unless you install it**. If you do not need signatures, keep the default and install nothing.
 
-The signer is implemented as a service mutator, so installing another mutator, passing `nil` to `setServiceMutator` or an `initialize` that succeeds removes it. The signer makes the standard decisions, the same as `CLOSE_FAILURE`. If those suit you, give it a default factory and install it right after `initialize`, as in the example. To sign under other decisions, such as `ALWAYS_PROCEED`, combine them with the signer in a mutator of your own, as shown below.
+The signer is implemented as a service mutator, so installing another mutator, passing `nil` to `setServiceMutator` or an `initialize` that succeeds removes it. The signer makes the standard decisions, the same as `CLOSE_FAILURE`. If those suit you, give it a default factory and install it right after `initialize`, as in the example. To sign under other decisions, such as `ALWAYS_PROCEED`, use [`combined(decisions:)`](#sign-with-other-decisions).
 
 ```swift
 ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(
@@ -111,39 +112,48 @@ Once the signer is installed, every request that carries the Approov token heade
 
 You can add the account signature, `hmac-sha256`, with `setUseInstallAndAccountMessageSigning()` on the factory. It uses a shared account key, delivered to the app when it passes attestation. Its member is `account`. Both are members of the same `Signature` and `Signature-Input` headers, over the same covered components. If one signature cannot be produced, the request goes ahead with the other, or unsigned. `setUseAccountMessageSigning()` and `setUseInstallMessageSigning()` select one signature only.
 
+Do not write a default port (`:443` for `https`, `:80` for `http`) in your request URLs. URLSession sends it, and the target URI is signed with it. A backend or edge that drops the default port, such as Cloudflare's `request.url`, then cannot rebuild the signed value. A non-default port, such as `:8443`, is fine.
+
 A request to a secrets-only API that the SDK reports as `UNPROTECTED_URL` carries no token header and is not signed. A request to an Approov protected host can go ahead after a failed token fetch. It then still carries the token header, empty or with the status. So the signer signs it too, over that value.
 
-To sign under other decisions, combine them with the signer in a mutator of your own. Your mutator makes its decisions and calls the signer from its `handleInterceptorProcessedRequest`. This mutator makes the `ALWAYS_PROCEED` token decisions and signs:
+Your backend receives `Signature` and `Signature-Input` headers whose members include `install`, `account` or both. When a signature cannot be produced, the request goes ahead with the other signature or unsigned. The package logs a missing install or account signature as a warning once per process, such as `ApproovService: install message signature unavailable, signed without it`. It logs a request sent unsigned as an error once per process, such as `ApproovService: no message signature could be produced, proceeding unsigned: ...`. It logs later occurrences at `.debug`.
+
+Your backend verifies the signatures as [Installation Message Signing](https://docs.approov.io/operations/message-signing/installation/) and [Account Message Signing](https://docs.approov.io/operations/message-signing/account/) describe.
+
+### Sign with other decisions
+
+`ApproovDefaultMessageSigning.combined(decisions:)` returns a signer that adds both the install and the account signature. It makes the decisions of `decisions`: `.CLOSE_FAILURE`, `.ALWAYS_PROCEED`, `.DEFAULT` or a mutator of your own. `combined()` uses `.DEFAULT`, the same as `.CLOSE_FAILURE`. A signature that cannot be produced is left out, and the request goes ahead with the other signature or unsigned. Your backend can check the install signature only if the Approov token carries the install public key. Turn that on for your account with `approov policy -setInstallPubKey on` (see [installation message signing](https://docs.approov.io/operations/message-signing/installation/)). Each call returns a new `ApproovDefaultMessageSigning`, so `setDefaultFactory(_:)` and `putHostFactory(hostName:factory:)` on it change only that signer.
+
+```swift
+ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined(decisions: .CLOSE_FAILURE))
+
+ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined(decisions: .ALWAYS_PROCEED))
+```
+
+To sign under decisions of your own, write a mutator that makes them and pass it to `combined(decisions:)`. The signer asks your mutator for every decision. It calls your `handleInterceptorProcessedRequest` first and signs the request it returns, so a change you make there is covered by the signature. This mutator lets a request go ahead when the device has a network problem, and otherwise makes the `CLOSE_FAILURE` decisions:
 
 ```swift
 import Approov
 import ApproovURLSessionPackage
 
-final class ProceedAndSign: ApproovServiceMutator {
-    private let signer = ApproovDefaultMessageSigning().setDefaultFactory(
-        ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory())
-
+final class ProceedOnNetworkProblem: ApproovServiceMutator {
     func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult, url: String) throws -> Bool {
-        return try ApproovAlwaysProceedMutator.ALWAYS_PROCEED.handleInterceptorFetchTokenResult(approovResults, url: url)
-    }
-
-    func handleInterceptorProcessedRequest(_ request: URLRequest, changes: ApproovRequestMutations) throws -> URLRequest {
-        return try signer.handleInterceptorProcessedRequest(request, changes: changes)
+        switch approovResults.status {
+        case .noNetwork, .poorNetwork, .mitmDetected:
+            return true
+        default:
+            return try ApproovCloseFailureMutator.CLOSE_FAILURE.handleInterceptorFetchTokenResult(approovResults, url: url)
+        }
     }
 }
 
-ApproovService.setServiceMutator(ProceedAndSign())
+ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined(decisions: ProceedOnNetworkProblem()))
 ```
 
 When you write such a mutator:
 
+* Do not sign in it. The signer you pass it to does that. A mutator that calls another signer gets every request signed twice. If you pass a signer, only its decisions are used.
 * Keep your `handleInterceptorProcessedRequest` safe to repeat. The package calls it again for each redirect, so the follow-up is signed again for its target. There is no hook to turn this on or off.
-* To change the request before it is signed, make your change first and then call the signer.
-* Let an error from the signer propagate unchanged. A required body digest that cannot be generated then fails the request, as it does when the signer is installed on its own.
-
-Your backend receives `Signature` and `Signature-Input` headers whose members include `install`, `account` or both. A signature that cannot be produced is logged as an error, such as `ApproovService: install message signature unavailable, leaving it out`.
-
-Your backend verifies the signatures as [Installation Message Signing](https://docs.approov.io/operations/message-signing/installation/) and [Account Message Signing](https://docs.approov.io/operations/message-signing/account/) describe.
 
 ### What the default signature covers
 
@@ -175,7 +185,7 @@ Initialize with an empty string instead of the account ID to start the package i
 * requests through an `ApproovURLSession` go out with no Approov processing. There is no token, signing, secure strings or Approov connection check, only OS trust.
 * the methods that call the SDK do not call it. Those that return a result throw `ApproovError.permanentError` or return `nil`.
 
-Before any `initialize`, a request is handled the same way as in bypass mode. It is neither failed nor held.
+Before any `initialize`, a request is handled the same way as in bypass mode. It is neither failed nor held. This can happen when another SDK that starts at app launch, an app extension, or a background task sends a request before your app's own start code runs.
 
 Bypass mode is a starting or fallback state. Use it, for example, while your app fetches the account ID remotely. The README example also uses it as a guard, in case the account ID does not reach the app intact.
 
@@ -297,7 +307,7 @@ While Approov protection is on, the package cancels a task before it connects if
 
 ## Redirects
 
-A redirect is protected again for its target. First, the package removes what it added to the previous attempt: the token, trace and signature headers, and the secure strings. So none of them reaches another host, and your redirect delegate sees the request without them. Then the package processes the follow-up as a new request, with a token fetch for the target URL.
+A redirect is protected again for its target. First, the package removes what it added to the previous attempt: the token, trace and signature headers, and the secure strings. So none of them reaches another host, and your redirect delegate sees the request without them. Then the package processes the follow-up as a new request, with a token fetch for the target URL. The package does not substitute query parameters in the follow-up: query values from the server's `Location` are sent as the server wrote them. The only exception is a follow-up to your original request URL.
 
 On a 307 or 308 redirect, URLSession gives the follow-up its body as a stream, which the package does not read. So the package puts the body of the previous attempt back in `httpBody`, and the follow-up gets its `Content-Digest` again. Your redirect delegate sees that body. If your delegate sets a new body stream, the follow-up has no digest.
 

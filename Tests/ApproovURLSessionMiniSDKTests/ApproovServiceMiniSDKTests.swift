@@ -17,9 +17,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         MiniSDKAttesterProxyController.reset()
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
-        try initializeService(comment: "reinit-urlsession-tests")
+        try initializeService(comment: nil)
     }
 
     override func tearDown() {
@@ -60,7 +61,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         MiniSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
-        try ApproovService.initialize(config: "", comment: "reinit-empty-config")
+        try ApproovService.initialize(config: "", comment: nil)
 
         XCTAssertTrue(ApproovService.isInitialized())
 
@@ -83,7 +84,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         MiniSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
-        try ApproovService.initialize(config: "", comment: "reinit-empty-config")
+        try ApproovService.initialize(config: "", comment: nil)
 
         XCTAssertTrue(ApproovService.isInitialized())
         XCTAssertFalse(ApproovService.isApproovEnabled())
@@ -172,8 +173,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
                   "query-key": "query-secret"
                 }
                 """
-            ),
-            comment: "reinit-substitutions"
+            )
         )
 
         ApproovService.setBindingHeader(header: "Authorization")
@@ -336,8 +336,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
                   "query-key": "query-secret"
                 }
                 """
-            ),
-            comment: "reinit-sign-request"
+            )
         )
 
         ApproovService.setBindingHeader(header: "Authorization")
@@ -1355,8 +1354,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
                 body: """
                 "customJWTEnabled": false
                 """
-            ),
-            comment: "reinit-custom-jwt-disabled"
+            )
         )
 
         XCTAssertThrowsError(try ApproovService.fetchCustomJWT(payload: "{\"role\":\"tester\"}")) { error in
@@ -1388,8 +1386,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             scenarioJSON: scenarioJSON(
                 caseName: uniqueCaseName(prefix: "multiple-sessions"),
                 body: "\"protectedDomains\": [\"\(protectedHost)\"]"
-            ),
-            comment: "reinit-multiple-sessions"
+            )
         )
         setDirective(
             """
@@ -1596,8 +1593,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             scenarioJSON: scenarioJSON(
                 caseName: uniqueCaseName(prefix: "target-host"),
                 body: fullBody
-            ),
-            comment: "reinit-target-host"
+            )
         )
     }
 
@@ -1605,12 +1601,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         try ApproovService.initialize(config: validInitialConfig, comment: comment)
     }
 
-    private func reinitializeService(scenarioJSON: String? = nil, comment: String) throws {
+    private func reinitializeService(scenarioJSON: String? = nil, comment: String? = nil) throws {
         MiniSDKAttesterProxyController.reset()
-        // the SDK reads options on the first initialization of a process only
-        if comment.hasPrefix("options:") {
-            MiniSDKAttesterProxyController.resetSdkForTesting()
-        }
+        // a fresh SDK, which also reads the options of an options: comment
+        MiniSDKAttesterProxyController.resetSdkForTesting()
         if let scenarioJSON {
             MiniSDKAttesterProxyController.loadScenarioJSON(scenarioJSON)
         }
