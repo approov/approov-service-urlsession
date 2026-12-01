@@ -301,7 +301,7 @@ WebSockets are not supported. No Approov token or secure string is added to a We
 
 ### Custom authentication challenges
 
-The package answers server trust challenges. Every other challenge, such as a client certificate or HTTP authentication, goes to your delegate. Give the delegate to the session, or to a `WithApproov` method, and implement `urlSession(_:didReceive:completionHandler:)`.
+The package answers server trust challenges. Every other challenge, such as a client certificate or HTTP authentication, goes to your delegate. Give the delegate to the session, or to a `WithApproov` method, and implement `urlSession(_:didReceive:completionHandler:)`. A challenge for the connection, such as a client certificate, reaches only that method, never `urlSession(_:task:didReceive:completionHandler:)`, because the package decides server trust there.
 
 While Approov protection is on, the package cancels a task before it connects if the task's own `task.delegate` implements `urlSession(_:didReceive:completionHandler:)` or `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)`. That delegate would decide server trust or redirects instead of the package. Pass that delegate to the session initializer or to a `WithApproov` method instead.
 
