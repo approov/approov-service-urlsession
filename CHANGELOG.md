@@ -4,6 +4,13 @@ All notable changes to this package will be documented in this file.
 
 The format is based on Keep a Changelog and this project adheres to Semantic Versioning.
 
+## [3.7.2] - YYYY-MM-DD
+
+### Fixed
+- A task your app resumes again while the package fetches its token is held until its request is protected.
+- When the package fails a task, because its token fetch failed or the mutator refused a redirect, the completion handler runs on the session's delegate queue, as URLSession runs it. Before, it ran on a background queue.
+- A URL with a host and no path, such as `https://api.example.com?a=1`, is signed with the path `/`, which is how URLSession sends it. Before, a backend that rebuilds `@path`, `@request-target` or `@target-uri` from the request it received could not verify the signature.
+
 ## [3.7.1] - 2026-12-01
 
 ### Added
