@@ -907,7 +907,7 @@ class ApproovURLSessionComponentProvider: ComponentProvider {
     }
 
     public func getRequestTarget() -> String {
-        let query = getQuery()
+        let query = getRawQuery()
         return query.isEmpty ? getPath() : "\(getPath())?\(query)"
     }
 
@@ -929,7 +929,13 @@ class ApproovURLSessionComponentProvider: ComponentProvider {
         return components.percentEncodedPath.isEmpty
     }
 
+    // @query: "?" and the query as sent, or "?" alone when there is no query, as RFC 9421 section 2.2.7 says
     public func getQuery() -> String {
+        return "?" + getRawQuery()
+    }
+
+    // the query as sent, without the "?", or "" when there is no query
+    private func getRawQuery() -> String {
         return request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedQuery } ?? ""
     }
 
