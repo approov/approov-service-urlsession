@@ -11,6 +11,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - When the package fails a task, because its token fetch failed or the mutator refused a redirect, the completion handler runs on the session's delegate queue, as URLSession runs it. Before, it ran on a background queue.
 - A URL with a host and no path, such as `https://api.example.com?a=1`, is signed with the path `/`, which is how URLSession sends it. Before, a backend that rebuilds `@path`, `@request-target` or `@target-uri` from the request it received could not verify the signature.
 - The `@query` component now includes its leading `?`, as RFC 9421 requires. A URL with no query signs `?`.
+- The `@target-uri` component no longer includes the user name and password of a URL such as `https://user:password@api.example.com`. URLSession does not send them, so a backend could not verify the signature.
 
 ## [3.7.1] - 2026-12-01
 

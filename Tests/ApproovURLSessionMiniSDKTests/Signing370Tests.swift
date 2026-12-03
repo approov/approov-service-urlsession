@@ -161,6 +161,25 @@ final class Signing370Tests: XCTestCase {
         XCTAssertEqual(emptyPath.getQuery(), "?a=1")
     }
 
+    // URLSession never sends the userinfo, so @target-uri does not carry it. An "@" in the path or query stays.
+    func testTheTargetUriDropsTheUserinfo() throws {
+        let targetUris = [
+            ("https://u:p%40x@api.example.com:8443/v1?a=1#f", "https://api.example.com:8443/v1?a=1"),
+            ("https://user@api.example.com/v1", "https://api.example.com/v1"),
+            ("https://u:p@api.example.com:443/v1", "https://api.example.com:443/v1"),
+            ("https://u@api.example.com/a@b?e=x@y", "https://api.example.com/a@b?e=x@y"),
+            ("https://api.example.com/a@b?e=x@y#f@g", "https://api.example.com/a@b?e=x@y"),
+            // an empty path is sent as "/"
+            ("https://u:p@api.example.com", "https://api.example.com/"),
+            ("https://u:p@api.example.com?a=1", "https://api.example.com/?a=1"),
+            ("https://u:p@api.example.com?e=x@y", "https://api.example.com/?e=x@y"),
+        ]
+        for (sent, signed) in targetUris {
+            let provider = ApproovURLSessionComponentProvider(request: URLRequest(url: try XCTUnwrap(URL(string: sent))))
+            XCTAssertEqual(provider.getTargetUri(), signed, sent)
+        }
+    }
+
     // RFC 9421 section 2.2.7: @query is "?" and the query as sent, and "?" alone when there is no query
     func testTheQueryComponentStartsWithAQuestionMark() throws {
         let queries = [
