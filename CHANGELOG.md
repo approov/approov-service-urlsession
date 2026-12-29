@@ -20,16 +20,22 @@ Entries marked **Breaking** need a change in your app or your backend.
 - **Breaking:** `fetchToken`, `fetchSecureString` and `fetchCustomJWT` throw for each status other than `SUCCESS`. `fetchSecureString` still returns `nil` for `UNKNOWN_KEY`.
 - **Breaking:** `setDevKey`, `setDataHashInToken` and `getDeviceID` throw if Approov protection is not enabled.
 - **Breaking:** A configuration method changes nothing and logs one error for a bad argument. Bad arguments are a header name or prefix that a request cannot carry, and one header for both token binding and substitution.
+- **Breaking:** Message signing is on by default. Each request that carries the token of the package gets the `install` and the `account` signature. Both cover the same components, which now include the status header.
+- **Breaking:** Message signing never fails a request. The body of an upload task and a body stream get no `Content-Digest`.
+- **Breaking:** If no signature can be produced, the `Signature`, `Signature-Input` and `Content-Digest` headers of your app stay on the request.
+- A missing account signature gives a debug log line only, if the token has no `mskid` claim.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
 - A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
 
 ### Added
 - `setRequestDecider(_:)` sets a function that decides, for each request, if it goes ahead. The function gets the host, the token fetch status, the ARC and the status of each secure string that the package looked up.
+- `setMessageSigningEnabled(_:)` turns message signing on or off, and `isMessageSigningEnabled()` returns the setting.
 - `ApproovError.tokenFetchStatus` returns the fetch status that caused the error, or `nil`.
 - `setStatusHeader(header:)` and `getStatusHeader()`. The `Approov-Status` header carries the name of the token fetch status, such as `NO_NETWORK`. `nil` turns it off.
 
 ### Removed
 - **Breaking:** `ApproovServiceMutator`, its standard implementations, `setServiceMutator` and `getServiceMutator`. Use `setRequestDecider(_:)` to stop a request. Use `addExclusionURLRegex(urlRegex:)` to leave a request unprocessed.
+- **Breaking:** `ApproovDefaultMessageSigning`, `SignatureParametersFactory`, `SignatureParameters`, `getMessageSignature`, `getAccountMessageSignature` and `getInstallMessageSignature`. The package signs requests itself.
 - **Breaking:** `setUseApproovStatusIfNoToken` and `getUseApproovStatusIfNoToken`. The status header carries the status.
 
 ## [3.7.2] - YYYY-MM-DD

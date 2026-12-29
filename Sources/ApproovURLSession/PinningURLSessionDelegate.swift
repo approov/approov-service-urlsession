@@ -266,6 +266,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             DispatchQueue.global(qos: .userInitiated).async {
                 let update = ApproovService.updateRequestWithApproov(request: next, sessionConfig: session.configuration,
                                                                      substitutesQuery: substitutesQuery,
+                                                                     digestsBody: !(task is URLSessionUploadTask),
                                                                      isCancelled: { ApproovSessionTaskObserver.isCancelled(task) })
                 switch update.decision {
                 case .ShouldProceed:

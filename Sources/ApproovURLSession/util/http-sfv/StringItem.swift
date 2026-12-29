@@ -19,14 +19,14 @@ import RawStructuredFieldValues
 /**
  * A StringItem is a structured field value item that represents a string with optional parameters.
  */
-public struct StringItem {
+struct StringItem {
     var item: Item
 
-    public init(value: String) {
+    init(value: String) {
         item = Item(bareItem: RFC9651BareItem.string(value), parameters: [:])
     }
 
-    public init(value: String, parameters: OrderedMap<String, RFC9651BareItem>) {
+    init(value: String, parameters: OrderedMap<String, RFC9651BareItem>) {
         item = Item(bareItem: RFC9651BareItem.string(value), parameters: parameters)
     }
 

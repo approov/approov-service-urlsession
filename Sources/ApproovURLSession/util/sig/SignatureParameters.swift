@@ -2,7 +2,7 @@
 import Foundation
 import RawStructuredFieldValues
 
-public class SignatureParameters: CustomStringConvertible {
+class SignatureParameters: CustomStringConvertible {
     private static let SIGNATURE_PARAMS = "@signature-params"
 
     private static let ALG = "alg"
@@ -11,11 +11,6 @@ public class SignatureParameters: CustomStringConvertible {
     private static let KEYID = "keyid"
     private static let NONCE = "nonce"
     private static let TAG = "tag"
-
-	// set this to add an extra header to the request that includes the SHA256 of the signature base
-	// which can be used to aid debugging on the server side to determine if there is a problem with
-	// the reconstruction of the signature base or the verification of the signature.
-    private var debugMode: Bool = false
 
     private var componentIdentifiers: [StringItem] = []
 
@@ -64,24 +59,6 @@ public class SignatureParameters: CustomStringConvertible {
     }
 
 	/**
-	 * Determine if debug mode has been set for this signature parameters instance
-	 *
-	 * @return true is debug mode is on; false otherwise
-	 */
-    func isDebugMode() -> Bool {
-        return debugMode
-    }
-
-	/**
-	 * Set the debug mode for this signature parameters
-	 *
-	 * @param debugMode true to enable; false to disable
-	 */
-    func setDebugMode(_ debugMode: Bool) {
-        self.debugMode = debugMode
-    }
-
-	/**
 	 * @return the alg
 	 */
     func getAlg() -> String? {
@@ -91,6 +68,7 @@ public class SignatureParameters: CustomStringConvertible {
 	/**
 	 * @param alg the alg to set
 	 */
+    @discardableResult
     func setAlg(_ alg: String) -> SignatureParameters {
         componentParameters[Self.ALG] = alg
         return self
@@ -106,6 +84,7 @@ public class SignatureParameters: CustomStringConvertible {
 	/**
 	 * @param created the created-at time to set
 	 */
+    @discardableResult
     func setCreated(_ created: Int64) -> SignatureParameters {
         componentParameters[Self.CREATED] = created
         return self
@@ -121,6 +100,7 @@ public class SignatureParameters: CustomStringConvertible {
 	/**
 	 * @param expires the expires-at time to set
 	 */
+    @discardableResult
     func setExpires(_ expires: Int64) -> SignatureParameters {
         componentParameters[Self.EXPIRES] = expires
         return self
@@ -285,11 +265,10 @@ public class SignatureParameters: CustomStringConvertible {
 	/**
 	 * Add a component without parameters.
 	 */
+    @discardableResult
     func addComponentIdentifier(_ identifier: String) -> SignatureParameters {
         let normalizedIdentifier = identifier.starts(with: "@") ? identifier : identifier.lowercased()
-        let stringItem = StringItem(value: normalizedIdentifier, parameters: [:])
-        componentIdentifiers.append(stringItem)
-        return self
+        return addComponentIdentifier(StringItem(value: normalizedIdentifier, parameters: [:]))
     }
 
     /**
@@ -307,13 +286,17 @@ public class SignatureParameters: CustomStringConvertible {
 
     /**
      * Add a component with optional parameters. Field components are assumed to be already set to lowercase.
+     * A component that is already there is not added again, as RFC 9421 section 2 says.
      */
+    @discardableResult
     func addComponentIdentifier(_ identifier: StringItem) -> SignatureParameters {
-        componentIdentifiers.append(identifier)
+        if !containsComponentIdentifier(identifier) {
+            componentIdentifiers.append(identifier)
+        }
         return self
     }
 
-    public var description: String {
+    var description: String {
         do {
             var serializer = StructuredFieldValueSerializer()
             let itemOrInnerList = ItemOrInnerList.innerList(try toComponentValue())

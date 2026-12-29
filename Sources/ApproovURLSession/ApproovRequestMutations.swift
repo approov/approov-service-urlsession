@@ -23,6 +23,7 @@ import Foundation
 public class ApproovRequestMutations {
     private var tokenHeaderKey: String?
     private var traceIDHeaderKey: String?
+    private var statusHeaderKey: String?
     private var substitutionHeaderKeys: [String] = []
     private var originalURL: String?
     private var substitutionQueryParamKeys: [String] = []
@@ -61,6 +62,15 @@ public class ApproovRequestMutations {
      */
     func setTraceIDHeaderKey(_ traceIDHeaderKey: String?) {
         self.traceIDHeaderKey = traceIDHeaderKey
+    }
+
+    // the header that carries the token fetch status, or nil if the package added none
+    func getStatusHeaderKey() -> String? {
+        return statusHeaderKey
+    }
+
+    func setStatusHeaderKey(_ statusHeaderKey: String) {
+        self.statusHeaderKey = statusHeaderKey
     }
 
     /**

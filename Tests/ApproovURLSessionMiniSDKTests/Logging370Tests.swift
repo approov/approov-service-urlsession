@@ -21,7 +21,7 @@ import MockSDKTestSupport
 
 /// Every line the layer writes goes through its logging level: OFF writes nothing, the loggable
 /// token and per-request substitution lines are DEBUG only, an invalid exclusion pattern is an
-/// ERROR, and the deprecated getMessageSignature warns once per process.
+/// ERROR.
 final class Logging370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
     private var targetURL: URL!
@@ -95,12 +95,4 @@ final class Logging370Tests: XCTestCase {
         XCTAssertTrue(ApproovService.getExclusionURLRegexs().isEmpty, "the invalid pattern was added")
     }
 
-    @available(*, deprecated)
-    func testGetMessageSignatureWarnsOncePerProcess() {
-        ApproovService.setLoggingLevel(.warning)
-        let first = ApproovService.getMessageSignature(message: "message")
-        _ = ApproovService.getMessageSignature(message: "message")
-        XCTAssertEqual(first, ApproovService.getAccountMessageSignature(message: "message"))
-        XCTAssertEqual(written(containing: "getMessageSignature"), [.warning])
-    }
 }

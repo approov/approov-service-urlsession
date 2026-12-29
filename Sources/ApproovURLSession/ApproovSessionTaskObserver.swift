@@ -419,6 +419,7 @@ public class ApproovSessionTaskObserver: NSObject {
             let updateResponse = ApproovService.updateRequestWithApproov(
                 request: currentRequest,
                 sessionConfig: registration.sessionConfig,
+                digestsBody: !(task is URLSessionUploadTask),
                 isCancelled: { ApproovSessionTaskObserver.isCancelled(task) }
             )
 

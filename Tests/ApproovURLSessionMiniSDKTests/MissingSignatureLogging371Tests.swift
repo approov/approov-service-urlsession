@@ -53,13 +53,11 @@ final class MissingSignatureLogging371Tests: XCTestCase {
         return lines.filter { $0.1.contains(text) }.map { $0.0 }
     }
 
-    // sends one request with a signer for both signatures, the given ones being unavailable
+    // sends one request for which the given signatures are unavailable
     @discardableResult
     private func send(installMissing: Bool, accountMissing: Bool) throws -> URLRequest {
-        var signer = ApproovDefaultMessageSigning.combined()
-        if installMissing { signer = signer.setInstallMessageSignatureProviderForTesting { _ in "not-base64" } }
-        if accountMissing { signer = signer.setAccountMessageSignatureProviderForTesting { _ in "not-base64" } }
-        ApproovService.messageSigner = signer
+        ApproovMessageSigning.installSignatureForTesting = installMissing ? { _ in "not-base64" } : nil
+        ApproovMessageSigning.accountSignatureForTesting = accountMissing ? { _ in "not-base64" } : nil
         let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: try XCTUnwrap(URL(string: base + "/a"))),
                                                                sessionConfig: nil)
         XCTAssertEqual(response.decision, .ShouldProceed, String(describing: response.error))
@@ -93,7 +91,7 @@ final class MissingSignatureLogging371Tests: XCTestCase {
     func testResetRestoresTheFirstTimeBehaviour() throws {
         try send(installMissing: true, accountMissing: false)
         try send(installMissing: true, accountMissing: false)
-        ApproovDefaultMessageSigning.resetMissingSignatureLogsForTesting()
+        ApproovMessageSigning.resetForTesting()
         try send(installMissing: true, accountMissing: false)
         XCTAssertEqual(levels(containing: "install message signature unavailable, signed without it"), [.warning, .debug, .warning])
     }

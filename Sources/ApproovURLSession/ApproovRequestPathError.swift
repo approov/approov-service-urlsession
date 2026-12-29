@@ -22,19 +22,6 @@ import Foundation
 enum ApproovRequestPathError {
 
     /**
-     * Creates the error for a configuration error of the app's, such as a required body digest that
-     * cannot be generated, which is logged. The message must never quote a value that could be a token
-     * or a secure string.
-     *
-     * @param message is the description of the error
-     * @return URLError for the error
-     */
-    static func configuration(_ message: String) -> URLError {
-        ApproovService.log(.error, "ApproovService: " + message)
-        return URLError(.unknown, userInfo: [NSLocalizedDescriptionKey: "ApproovService: " + message])
-    }
-
-    /**
      * Creates the error for a value the Approov SDK issued, such as a token, that a header cannot carry,
      * which is logged. The header is named but never the value.
      *
@@ -43,6 +30,8 @@ enum ApproovRequestPathError {
      * @return URLError for the error
      */
     static func sdkValue(_ what: String, header: String) -> URLError {
-        return configuration("Approov header \(header): invalid character in SDK \(what)")
+        let message = "ApproovService: Approov header \(header): invalid character in SDK \(what)"
+        ApproovService.log(.error, message)
+        return URLError(.unknown, userInfo: [NSLocalizedDescriptionKey: message])
     }
 }

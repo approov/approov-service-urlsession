@@ -138,12 +138,8 @@ public class ApproovService {
     // the request decider of the app, or nil if there is none
     private static var requestDecider: ApproovRequestDecider?
 
-    // the signer of the requests that carry a token, or nil if signing is off
-    private static var requestSigner: ApproovDefaultMessageSigning?
-    static var messageSigner: ApproovDefaultMessageSigning? {
-        get { stateQueue.sync { requestSigner } }
-        set { stateQueue.sync { requestSigner = newValue } }
-    }
+    // whether the requests that carry a token are signed
+    private static var messageSigningEnabled = true
 
     // dedicated queue for thread-safe access to the logging level (separate from stateQueue to
     // avoid nested sync deadlocks when logging is checked inside stateQueue-protected methods)
@@ -282,7 +278,6 @@ public class ApproovService {
                 approovTraceIDHeader = "Approov-TraceID"
                 approovStatusHeader = "Approov-Status"
                 requestDecider = nil
-                requestSigner = nil
                 substitutionHeaders = Dictionary()
                 substitutionQueryParams = Set()
                 exclusionURLRegexs = Dictionary()
@@ -588,6 +583,31 @@ public class ApproovService {
     }
 
     /**
+     * Turns message signing on or off. It is on by default. Each request that carries the token of the
+     * package then gets the "install" and the "account" signature (RFC 9421). Signing never fails a
+     * request.
+     *
+     * @param enabled is true to sign requests
+     */
+    public static func setMessageSigningEnabled(_ enabled: Bool) {
+        stateQueue.sync {
+            messageSigningEnabled = enabled
+            log(.debug, "ApproovService: setMessageSigningEnabled: \(enabled)")
+        }
+    }
+
+    /**
+     * Tells if message signing is on.
+     *
+     * @return true if requests are signed
+     */
+    public static func isMessageSigningEnabled() -> Bool {
+        return stateQueue.sync {
+            return messageSigningEnabled
+        }
+    }
+
+    /**
      * Adds the name of a header which should be subject to secure strings substitution. This
      * means that if the header is present then the value will be used as a key to look up a
      * secure string value which will be substituted into the header value instead. This allows
@@ -832,25 +852,6 @@ public class ApproovService {
     }
 
     /**
-     * Gets the signature for the given message. This method is obsolete and will return
-     * the account-specific message signature.
-     *
-     * @param message is the message whose content is to be signed
-     * @return String of the base64 encoded message signature
-     */
-    @available(*, deprecated, message: "Use getAccountMessageSignature or getInstallMessageSignature instead.")
-    public static func getMessageSignature(message: String) -> String? {
-        let firstCall: Bool = loggingQueue.sync {
-            defer { messageSignatureWarned = true }
-            return !messageSignatureWarned
-        }
-        if firstCall {
-            log(.warning, "ApproovService: getMessageSignature is deprecated, use getAccountMessageSignature")
-        }
-        return getAccountMessageSignature(message: message)
-    }
-
-    /**
      * Gets the name of a token fetch status, as the Android SDK names it, for the status header,
      * error messages and logs. The iOS SDK gives prose rather than the name, so the layer holds the
      * names. A status this table does not know keeps the SDK's own text.
@@ -923,7 +924,7 @@ public class ApproovService {
     // a digest of a header value as the network stack keeps it, trimmed of surrounding whitespace
     private static func headerDigest(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespaces)
-        return ApproovDefaultMessageSigning.sha256(data: Data(trimmed.utf8)).base64EncodedString()
+        return ApproovMessageSigning.sha256(data: Data(trimmed.utf8)).base64EncodedString()
     }
 
     // a copy of a request with the protection record set, or removed when it is nil
@@ -1035,42 +1036,6 @@ public class ApproovService {
             stripped.url = originalURL
         }
         return settingProtection(nil, on: stripped)
-    }
-
-    // whether the getMessageSignature deprecation warning has been written in this process,
-    // protected by loggingQueue
-    private static var messageSignatureWarned = false
-
-    /**
-     * Gets the signature for the given message using the account-specific signing key.
-     * This key is transmitted to the SDK after a successful fetch if the feature is enabled.
-     *
-     * @param message is the message whose content is to be signed
-     * @return String of the base64 encoded message signature
-     */
-    public static func getAccountMessageSignature(message: String) -> String? {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: getAccountMessageSignature: SDK not initialized")
-            return nil
-        }
-        log(.debug, "ApproovService: getAccountMessageSignature")
-        return Approov.getMessageSignature(message)
-    }
-
-    /**
-     * Gets the signature for the given message using the install-specific signing key.
-     * This key is tied to the specific app installation and is transmitted after a successful fetch.
-     *
-     * @param message is the message whose content is to be signed
-     * @return String of the base64 encoded message signature
-     */
-    public static func getInstallMessageSignature(message: String) -> String? {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: getInstallMessageSignature: SDK not initialized")
-            return nil
-        }
-        log(.debug, "ApproovService: getInstallMessageSignature")
-        return Approov.getInstallMessageSignature(message)
     }
 
     /**
@@ -1254,12 +1219,13 @@ public class ApproovService {
 
     /**
      * Updates a request with Approov as the public form does. Query parameters are substituted only if
-     * substitutesQuery is true. A redirect follow-up sets it false for a URL the server chose.
+     * substitutesQuery is true. A redirect follow-up sets it false for a URL the server chose. An upload
+     * task sets digestsBody false, because it does not send the body of its request.
      * After each fetch, isCancelled tells if the app cancelled the request, which then fails with
      * URLError.cancelled.
      */
     static func updateRequestWithApproov(request: URLRequest, sessionConfig: URLSessionConfiguration?,
-                                         substitutesQuery: Bool = true,
+                                         substitutesQuery: Bool = true, digestsBody: Bool = true,
                                          isCancelled: () -> Bool = { false }) -> ApproovUpdateResponse {
         // a request the package already protected, sent again, is first put back as the app wrote it, so
         // that a substituted secret is never looked up as a key and nothing is added twice
@@ -1279,7 +1245,7 @@ public class ApproovService {
         }
         do {
             response.request = try protect(request, url: url, sessionConfig: sessionConfig,
-                                           substitutesQuery: substitutesQuery, isCancelled: isCancelled,
+                                           substitutesQuery: substitutesQuery, digestsBody: digestsBody, isCancelled: isCancelled,
                                            sdkMessage: &response.sdkMessage)
             response.decision = .ShouldProceed
         } catch {
@@ -1319,13 +1285,14 @@ public class ApproovService {
      * @param url is the URL of the request
      * @param sessionConfig is any URLSessionConfiguration whose httpAdditionalHeaders are consulted
      * @param substitutesQuery is true if query parameters are substituted
+     * @param digestsBody is false for an upload task, which does not send the body of its request
      * @param isCancelled tells if the app cancelled the request
      * @param sdkMessage receives the text of the SDK for the token fetch status
      * @return the request to send
      * @throws Error if the request must not be sent
      */
     private static func protect(_ request: URLRequest, url: URL, sessionConfig: URLSessionConfiguration?,
-                                substitutesQuery: Bool,
+                                substitutesQuery: Bool, digestsBody: Bool,
                                 isCancelled: () -> Bool, sdkMessage: inout String) throws -> URLRequest {
         let hostname = hostnameFromURL(url: url)
 
@@ -1394,6 +1361,7 @@ public class ApproovService {
         if status != .unprotectedURL {
             if let statusHeader, !statusHeader.isEmpty {
                 updated.setValue(statusName(status), forHTTPHeaderField: statusHeader)
+                changes.setStatusHeaderKey(statusHeader)
             }
             let traceID = approovResult.traceID
             if let traceHeader, !traceHeader.isEmpty, !traceID.isEmpty {
@@ -1421,7 +1389,7 @@ public class ApproovService {
         }
 
         // never for NO_APPROOV_SERVICE, so that an outage of the Approov service cannot stop the app
-        let (decider, signer) = stateQueue.sync { (requestDecider, requestSigner) }
+        let (decider, isSigning) = stateQueue.sync { (requestDecider, messageSigningEnabled) }
         if let decider, status != .noApproovService {
             let host = normalisedHost(url.host ?? "")
             let decision = decider(ApproovRequestOutcome(host: host, tokenFetchStatus: status, arc: approovResult.arc,
@@ -1434,8 +1402,8 @@ public class ApproovService {
             }
         }
 
-        if let signer {
-            updated = try signer.processedRequest(updated, changes: changes)
+        if isSigning {
+            updated = ApproovMessageSigning.sign(updated, changes: changes, token: approovResult.token, digestsBody: digestsBody)
         }
         return recordingProtection(of: request, in: updated)
     }
@@ -1673,7 +1641,7 @@ public class ApproovService {
      *
      * @param request the original URLRequest to be protected
      * @param sessionConfig optional URLSessionConfiguration whose httpAdditionalHeaders are consulted for token binding and header substitution lookups (these headers are not merged into the returned request)
-     * @return the URLRequest with Approov token and substitutions applied (message signing included when configured)
+     * @return the URLRequest with Approov token and substitutions applied (message signing included if it is on)
      * @throws Error if the request must not be sent: an `ApproovError` with the token fetch status if the
      *         request decider of the app stopped it, or a `URLError` for a value that a header cannot carry
      *
@@ -1698,9 +1666,8 @@ public class ApproovService {
 
     static func resetForTesting() {
         PinningURLSessionDelegate.resetForTesting()
-        ApproovDefaultMessageSigning.resetMissingSignatureLogsForTesting()
+        ApproovMessageSigning.resetForTesting()
         lastARCQueue.sync { lastARC = "" }
-        loggingQueue.sync { messageSignatureWarned = false }
         initializerQueue.sync {
             serviceIsInitialized = false
             configString = nil
@@ -1712,7 +1679,7 @@ public class ApproovService {
             approovTraceIDHeader = "Approov-TraceID"
             approovStatusHeader = "Approov-Status"
             requestDecider = nil
-            requestSigner = nil
+            messageSigningEnabled = true
             substitutionHeaders = Dictionary()
             substitutionQueryParams = Set()
             exclusionURLRegexs = Dictionary()

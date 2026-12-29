@@ -21,9 +21,8 @@ import Approov
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// Message signing on the wire: off out of the box, the install signature by default, both members of
-/// one dictionary when asked, the other member when one cannot be produced, the derived components from
-/// the URL as it is sent, and created and expires from the Approov servers' clock.
+/// Message signing: the derived components from the URL as it is sent, and created and expires from the
+/// Approov servers' clock.
 final class Signing370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
     private var base: String!
@@ -44,16 +43,8 @@ final class Signing370Tests: XCTestCase {
         super.tearDown()
     }
 
-    private func sign(_ url: String, factory: SignatureParametersFactory? = nil,
-                      signer: ApproovDefaultMessageSigning? = nil) throws -> URLRequest {
-        if let signer {
-            ApproovService.messageSigner = signer
-        } else if let factory {
-            ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        }
-        let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: try XCTUnwrap(URL(string: url))), sessionConfig: nil)
-        XCTAssertEqual(response.decision, .ShouldProceed, String(describing: response.error))
-        return response.request
+    private func sign(_ url: String) throws -> URLRequest {
+        return try ApproovService.signRequest(URLRequest(url: try XCTUnwrap(URL(string: url))))
     }
 
     // the members of a Signature or Signature-Input dictionary, in order, with their values as sent
@@ -79,37 +70,9 @@ final class Signing370Tests: XCTestCase {
         return (String(trimmed[..<equals]), String(trimmed[trimmed.index(after: equals)...]))
     }
 
-    func testThreeSigningStates() throws {
-        let off = try sign(base + "/a")
-        XCTAssertNil(off.value(forHTTPHeaderField: "Signature"), "signing is off out of the box")
-        let install = try sign(base + "/a", factory: ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory())
-        XCTAssertEqual(members(install.value(forHTTPHeaderField: "Signature")).map { $0.0 }, ["install"])
-        let both = try sign(base + "/a", factory: ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallAndAccountMessageSigning())
-        XCTAssertEqual(members(both.value(forHTTPHeaderField: "Signature")).map { $0.0 }, ["install", "account"])
-        let inputs = members(both.value(forHTTPHeaderField: "Signature-Input"))
-        XCTAssertEqual(inputs.map { $0.0 }, ["install", "account"])
-        guard inputs.count == 2 else { return }
-        XCTAssertTrue(inputs[0].1.contains("alg=\"ecdsa-p256-sha256\""), inputs[0].1)
-        XCTAssertTrue(inputs[1].1.contains("alg=\"hmac-sha256\""), inputs[1].1)
-        // the same components and times, only the algorithm differs
-        XCTAssertEqual(inputs[0].1.replacingOccurrences(of: "ecdsa-p256-sha256", with: "hmac-sha256"), inputs[1].1)
-    }
-
-    func testTheOtherMemberIsSentWhenOneCannotBeProduced() throws {
-        // a device with no install key, which the SDK reads from the first initialization's options
-        MockSDKAttesterProxyController.resetSdkForTesting()
-        ApproovService.resetForTesting()
-        try ApproovService.initialize(config: validInitialConfig, comment: "options:no-install-key")
-        let request = try sign(base + "/a", factory: ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallAndAccountMessageSigning())
-        XCTAssertEqual(members(request.value(forHTTPHeaderField: "Signature")).map { $0.0 }, ["account"])
-        XCTAssertEqual(members(request.value(forHTTPHeaderField: "Signature-Input")).map { $0.0 }, ["account"])
-    }
-
     func testTheInstallSignatureVerifiesOverTheURLAsSent() throws {
         let url = base + "/p%20a%7Ct%C3%A9?q=%25x%7Cy&z=%20#frag"
-        let request = try sign(url, factory: ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory())
+        let request = try sign(url)
         let input = try XCTUnwrap(members(request.value(forHTTPHeaderField: "Signature-Input")).first).1
         let sent = try XCTUnwrap(request.url?.absoluteString.components(separatedBy: "#").first)
         let token = try XCTUnwrap(request.value(forHTTPHeaderField: "Approov-Token"))
@@ -119,6 +82,7 @@ final class Signing370Tests: XCTestCase {
             "@target-uri": \(sent)
             "approov-token": \(token)
             "approov-traceid": \(trace)
+            "approov-status": SUCCESS
             "@signature-params": \(input)
             """
         let signatureValue = try XCTUnwrap(members(request.value(forHTTPHeaderField: "Signature")).first).1
@@ -230,37 +194,9 @@ final class Signing370Tests: XCTestCase {
         }
     }
 
-    func testTheInstallSignatureVerifiesOverTheQueryComponent() throws {
-        let parameters = SignatureParameters()
-            .addComponentIdentifier(ApproovURLSessionComponentProvider.DC_METHOD)
-            .addComponentIdentifier(ApproovURLSessionComponentProvider.DC_TARGET_URI)
-            .addComponentIdentifier(ApproovURLSessionComponentProvider.DC_QUERY)
-        for (path, query) in [("/a?q=%25x%7Cy&z=%20", "?q=%25x%7Cy&z=%20"), ("/a", "?")] {
-            let request = try sign(base + path,
-                                   factory: ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory(baseParametersOverride: parameters))
-            let input = try XCTUnwrap(members(request.value(forHTTPHeaderField: "Signature-Input")).first).1
-            let sent = try XCTUnwrap(request.url?.absoluteString)
-            let token = try XCTUnwrap(request.value(forHTTPHeaderField: "Approov-Token"))
-            let trace = try XCTUnwrap(request.value(forHTTPHeaderField: "Approov-TraceID"))
-            let signatureBase = """
-                "@method": GET
-                "@target-uri": \(sent)
-                "@query": \(query)
-                "approov-token": \(token)
-                "approov-traceid": \(trace)
-                "@signature-params": \(input)
-                """
-            let signatureValue = try XCTUnwrap(members(request.value(forHTTPHeaderField: "Signature")).first).1
-            let raw = try XCTUnwrap(Data(base64Encoded: String(signatureValue.dropFirst().dropLast())))
-            let key = try P256.Signing.PublicKey(derRepresentation: try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(Approov.getInstallPublicKey()))))
-            let signature = try P256.Signing.ECDSASignature(rawRepresentation: raw)
-            XCTAssertTrue(key.isValidSignature(signature, for: Data(signatureBase.utf8)), "the signature does not cover:\n\(signatureBase)")
-        }
-    }
-
     func testSignatureTimesFollowTheApproovServersClock() throws {
         MockSDKAttesterProxyController.setServerTimeOffsetMS(3_600_000)
-        let request = try sign(base + "/a", factory: ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory())
+        let request = try sign(base + "/a")
         let input = try XCTUnwrap(members(request.value(forHTTPHeaderField: "Signature-Input")).first).1
         let created = try XCTUnwrap(input.components(separatedBy: ";created=").last?.components(separatedBy: ";").first.flatMap { Int64($0) })
         let device = Int64(Date().timeIntervalSince1970)

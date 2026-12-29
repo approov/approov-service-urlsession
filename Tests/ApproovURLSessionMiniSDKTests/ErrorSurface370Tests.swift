@@ -50,19 +50,6 @@ final class ErrorSurface370Tests: XCTestCase {
         super.tearDown()
     }
 
-    func testARequiredBodyDigestFailureIsAURLError() throws {
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true)
-        ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        var request = URLRequest(url: targetURL)
-        request.httpMethod = "POST"
-        request.httpBodyStream = InputStream(data: Data("streamed".utf8))
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
-        XCTAssertEqual(response.decision, .ShouldFail)
-        let error = try XCTUnwrap(response.error as? URLError, "\(String(describing: response.error))")
-        XCTAssertTrue(error.localizedDescription.contains("Failed to create required body digest"), error.localizedDescription)
-    }
-
     // the app's session delegate, recording whether it was told the session became invalid
     private final class SessionDelegate: NSObject, URLSessionDataDelegate {
         var invalidated = false

@@ -340,10 +340,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         ApproovService.setBindingHeader(header: "Authorization")
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
         ApproovService.addSubstitutionQueryParam(key: "api_key")
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: "\(targetURLString)?api_key=query-key")))
         request.httpMethod = "GET"
@@ -358,8 +354,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let token = try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertFalse(token.isEmpty)
         XCTAssertNotNil(signedRequest.value(forHTTPHeaderField: "Approov-TraceID"))
-        XCTAssertTrue(try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Signature-Input")).hasPrefix("account="))
-        XCTAssertTrue(try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Signature")).hasPrefix("account="))
+        XCTAssertTrue(try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Signature-Input")).hasPrefix("install="))
+        XCTAssertTrue(try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Signature")).hasPrefix("install="))
 
         let payload = try XCTUnwrap(decodeJWTBody(token))
         XCTAssertEqual(payload["pay"] as? String, sha256Base64("Bearer oauth-token"))
@@ -535,15 +531,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §5 Install Signature Success / Single Signature Application
     /// §2 Unprotected Request Processing
     ///
-    /// Install message signing successfully generates signature headers (install=...)
-    /// only once per request. Unprotected requests receive no signature headers.
-    func testUpdateRequestInstallMessageSigningAddsSignatureHeaders() throws {
+    /// A protected request gets the install and the account signature, each only once. Unprotected requests receive no signature headers.
+    func testAProtectedRequestGetsBothSignaturesOnce() throws {
         try reinitializeServiceWithTargetHost()
         
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -553,47 +544,12 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let signatureInput = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature-Input"))
         XCTAssertTrue(signatureInput.hasPrefix("install="))
         XCTAssertEqual(signatureInput.components(separatedBy: "install=").count, 2, "Should contain exactly one install signature input")
-        XCTAssertFalse(signatureInput.contains("account="))
+        XCTAssertEqual(signatureInput.components(separatedBy: "account=").count, 2, "Should contain exactly one account signature input")
         
         let signature = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature"))
         XCTAssertTrue(signature.hasPrefix("install="))
         XCTAssertEqual(signature.components(separatedBy: "install=").count, 2, "Should contain exactly one install signature")
-        XCTAssertFalse(signature.contains("account="))
-        
-        var unprotectedRequest = URLRequest(url: try XCTUnwrap(URL(string: unprotectedURLString)))
-        unprotectedRequest.httpMethod = "GET"
-        let unprotectedReply = fetchNetworkReply(for: unprotectedRequest)
-        
-        XCTAssertNil(getHeader(from: unprotectedReply, key: "Approov-Token"))
-        XCTAssertNil(getHeader(from: unprotectedReply, key: "Signature"))
-        XCTAssertNil(getHeader(from: unprotectedReply, key: "Signature-Input"))
-    }
-
-    /// §5 Account Message Signing
-    ///
-    /// Account message signing produces the expected signature headers (account=...).
-    func testUpdateRequestAccountMessageSigningAddsSignatureHeaders() throws {
-        try reinitializeServiceWithTargetHost()
-        
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-        let protectedReply = fetchNetworkReply(for: request)
-
-        XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
-        let signatureInput = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature-Input"))
-        XCTAssertTrue(signatureInput.hasPrefix("account="))
-        XCTAssertEqual(signatureInput.components(separatedBy: "account=").count, 2, "Should contain exactly one account signature input")
-        XCTAssertFalse(signatureInput.contains("install="))
-        
-        let signature = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature"))
-        XCTAssertTrue(signature.hasPrefix("account="))
         XCTAssertEqual(signature.components(separatedBy: "account=").count, 2, "Should contain exactly one account signature")
-        XCTAssertFalse(signature.contains("install="))
         
         var unprotectedRequest = URLRequest(url: try XCTUnwrap(URL(string: unprotectedURLString)))
         unprotectedRequest.httpMethod = "GET"
@@ -606,8 +562,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §5 Install Key Generation Failure / Signing Failure Fallback
     ///
-    /// Install message signature fails if key pair generation fails; no signature
-    /// headers are added to the request, but the request proceeds with a token.
+    /// Without an install key pair, the request goes ahead with a token and the
+    /// account signature only.
     func testInstallMessageSigningFailsGracefullyIfKeyGenerationFails() throws {
         // Target host setup with no-install-key comment
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
@@ -620,34 +576,24 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             comment: "options:no-install-key"
         )
         
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
         let protectedReply = fetchNetworkReply(for: request)
 
         XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature-Input"))
+        XCTAssertEqual(getHeader(from: protectedReply, key: "Signature")?.hasPrefix("account="), true)
+        XCTAssertEqual(getHeader(from: protectedReply, key: "Signature-Input")?.hasPrefix("account="), true)
     }
 
     /// §5 Message Signature Fail-Open Coverage
     ///
     /// An invalid base64 account message signing result should not abort the
-    /// request. The request should proceed unsigned with earlier Approov
-    /// mutations intact.
+    /// request. The request should proceed with the install signature only.
     func testAccountMessageSigningInvalidBase64FailsOpen() throws {
         try reinitializeServiceWithTargetHost()
 
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning()
-            .setAccountMessageSignatureProviderForTesting { _ in "not-base64" }
-            .setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
+        ApproovMessageSigning.accountSignatureForTesting = { _ in "not-base64" }
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -655,38 +601,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
         XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
         XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-TraceID"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature-Input"))
-    }
-
-    /// §5 ES256 DER Decode Robustness
-    ///
-    /// Malformed and truncated ES256 ASN.1/DER install signatures should throw
-    /// inside the decoder, be caught by the fail-open signing policy, and allow
-    /// the request to proceed unsigned.
-    /// A fail-open must emit no signing headers, including ones the caller had already set. Before the
-    /// fix every fail-open path returned the inbound request untouched, so a stale Signature was
-    /// transmitted with a token and body it does not authenticate.
-    func testFailOpenStripsStaleSignatureHeadersSuppliedByTheCaller() throws {
-        try reinitializeServiceWithTargetHost()
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-        let signer = ApproovDefaultMessageSigning()
-            .setInstallMessageSignatureProviderForTesting { _ in Data([0x31, 0x00]).base64EncodedString() }
-            .setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-        request.setValue("install=:c3RhbGU=:", forHTTPHeaderField: "Signature")
-        request.setValue("install=(\"@method\")", forHTTPHeaderField: "Signature-Input")
-        request.setValue("sha-256=:c3RhbGU=:", forHTTPHeaderField: "Signature-Base-Digest")
-        let reply = fetchNetworkReply(for: request)
-
-        XCTAssertNotNil(getHeader(from: reply, key: "Approov-Token"), "the token must survive a fail-open")
-        XCTAssertNil(getHeader(from: reply, key: "Signature"), "a stale Signature survived the fail-open")
-        XCTAssertNil(getHeader(from: reply, key: "Signature-Input"), "a stale Signature-Input survived the fail-open")
-        XCTAssertNil(getHeader(from: reply, key: "Signature-Base-Digest"), "a stale Signature-Base-Digest survived the fail-open")
+        let signature = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature"))
+        XCTAssertTrue(signature.hasPrefix("install=") && !signature.contains("account="), signature)
+        let signatureInput = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature-Input"))
+        XCTAssertTrue(signatureInput.hasPrefix("install=") && !signatureInput.contains("account="), signatureInput)
     }
 
     /// The body-digest case needs a body: generateBodyDigest mutates the provider's request before the
@@ -694,13 +612,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// signature covering it.
     func testFailOpenStripsTheBodyDigestItAlreadyAdded() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig("sha-256", required: false)
-        let signer = ApproovDefaultMessageSigning()
-            .setInstallMessageSignatureProviderForTesting { _ in Data([0x31, 0x00]).base64EncodedString() }
-            .setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
+        ApproovMessageSigning.installSignatureForTesting = { _ in Data([0x31, 0x00]).base64EncodedString() }
+        ApproovMessageSigning.accountSignatureForTesting = { _ in "not-base64" }
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
@@ -718,9 +631,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// addValue produced "install=:old:, install=:new:", which RFC 9421 verifiers reject.
     func testSigningHeadersReplaceAStaleValueRatherThanAppending() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-        ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -784,11 +694,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         XCTAssertEqual(status, 200)
     }
 
-    /// a host where Approov signing is not configured. The application's own Content-Digest
+    /// signing is off. The application's own Content-Digest
     /// must survive; it is not ours to delete.
-    func testApplicationContentDigestSurvivesWhenSigningNotConfigured() throws {
+    func testApplicationContentDigestSurvivesWhenSigningIsOff() throws {
         try reinitializeServiceWithTargetHost()
-        ApproovService.messageSigner = ApproovDefaultMessageSigning()   // no factory configured
+        ApproovService.setMessageSigningEnabled(false)
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -900,6 +810,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         }
     }
 
+    /// A malformed or truncated install signature is left out, and the request goes ahead with the
+    /// account signature only.
     func testInstallMessageSigningMalformedDERFailsOpen() throws {
         let malformedSignatures: [(String, Data)] = [
             ("malformed-der", Data([0x31, 0x00])),
@@ -908,12 +820,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
         for (signatureMode, signature) in malformedSignatures {
             try reinitializeServiceWithTargetHost()
-            let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-                .setUseInstallMessageSigning()
-            let signer = ApproovDefaultMessageSigning()
-                .setInstallMessageSignatureProviderForTesting { _ in signature.base64EncodedString() }
-                .setDefaultFactory(factory)
-            ApproovService.messageSigner = signer
+            ApproovMessageSigning.installSignatureForTesting = { _ in signature.base64EncodedString() }
 
             var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
             request.httpMethod = "GET"
@@ -921,81 +828,17 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
             XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"), "Failed for \(signatureMode)")
             XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-TraceID"), "Failed for \(signatureMode)")
-            XCTAssertNil(getHeader(from: protectedReply, key: "Signature"), "Failed for \(signatureMode)")
-            XCTAssertNil(getHeader(from: protectedReply, key: "Signature-Input"), "Failed for \(signatureMode)")
+            XCTAssertEqual(getHeader(from: protectedReply, key: "Signature")?.hasPrefix("account="), true, "Failed for \(signatureMode)")
+            XCTAssertEqual(getHeader(from: protectedReply, key: "Signature-Input")?.hasPrefix("account="), true, "Failed for \(signatureMode)")
         }
     }
 
-    /// §5 Message Signature Fail-Open Coverage
-    ///
-    /// A signature-base construction failure should not abort the request. The
-    /// request should proceed with token and trace headers, but without partial
-    /// signature headers.
-    func testUpdateRequestMessageSigningFailsOpenWhenSignatureBaseCannotBeBuilt() throws {
-        try reinitializeServiceWithTargetHost()
-
-        let baseParameters = SignatureParameters()
-        _ = baseParameters.addComponentIdentifier("X-Required-Missing")
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory(baseParametersOverride: baseParameters)
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-        let protectedReply = fetchNetworkReply(for: request)
-
-        XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
-        XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-TraceID"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature-Input"))
-    }
-
-    /// §5 Public Signing API Parity / Message Signature Fail-Open Coverage
-    ///
-    /// signRequest() should apply the same fail-open signing behavior as
-    /// automatic URLSession interception.
-    func testSignRequestMessageSigningFailsOpenWhenSignatureBaseCannotBeBuilt() throws {
-        try reinitializeServiceWithTargetHost()
-
-        let baseParameters = SignatureParameters()
-        _ = baseParameters.addComponentIdentifier("X-Required-Missing")
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory(baseParametersOverride: baseParameters)
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-
-        let signedRequest = try ApproovService.signRequest(request)
-
-        XCTAssertNotNil(signedRequest.value(forHTTPHeaderField: "Approov-Token"))
-        XCTAssertNotNil(signedRequest.value(forHTTPHeaderField: "Approov-TraceID"))
-        XCTAssertNil(signedRequest.value(forHTTPHeaderField: "Signature"))
-        XCTAssertNil(signedRequest.value(forHTTPHeaderField: "Signature-Input"))
-
-        let reply = fetchPlainNetworkReply(for: signedRequest)
-        XCTAssertNotNil(reply)
-        XCTAssertNotNil(getHeader(from: reply, key: "Approov-Token"))
-        XCTAssertNil(getHeader(from: reply, key: "Signature"))
-        XCTAssertNil(getHeader(from: reply, key: "Signature-Input"))
-    }
-
-    /// §5 Message Signature Fail-Closed Boundaries
-    ///
-    /// Required body digest generation is a policy error and must fail closed
-    /// when no repeatable body is available.
     /// No upload task can carry a body digest, whichever shape the body takes. uploadTask supplies the
     /// body as a parameter or a file, never in request.httpBody, which is the only place the signer
     /// looks. So an upload is signed over its method, target and headers, and the body is not covered.
     /// Contrast with a dataTask carrying the same bytes in httpBody, which is covered.
     func testNoUploadTaskShapeCarriesABodyDigest() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: false)
-        ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
 
         let body = Data("{\"upload\":\"data\"}".utf8)
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
@@ -1016,12 +859,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
                         "CONTROL FAILED: httpBody produced no digest either, so the test proves nothing")
     }
 
-    /// A REQUIRED body digest fails every upload shape closed, all five overloads, asserted on the
-    /// Approov error rather than on the presence of any error. A digest rejection cancels the task, so
-    /// "some error happened" would also be satisfied by a network failure or a pinning rejection and
-    /// would not establish the cause. The real error reaches a completion handler where there is one,
-    /// and the session delegate's didCompleteWithError where there is not; the session stays valid.
-    func testRequiredBodyDigestFailsEveryUploadShapeClosed() throws {
+    /// A decision to fail stops every upload shape, all five overloads, asserted on the error of the
+    /// package rather than on the presence of any error. The decision cancels the task, so "some error
+    /// happened" would also be satisfied by a network failure. The real error reaches a completion
+    /// handler where there is one, and the session delegate's didCompleteWithError where there is not.
+    func testAStoppedUploadReportsItsErrorForEveryShape() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("{\"upload\":\"file\"}".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -1043,10 +885,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
         for (label, makeTask) in shapes {
             try reinitializeServiceWithTargetHost()
-            let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-                .setUseInstallMessageSigning()
-                .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true)
-            ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
+            ApproovService.setRequestDecider { _ in .fail }
 
             let recorder = CompletionRecordingDelegate()
             let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
@@ -1067,24 +906,18 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             makeTask(session, request, report).resume()
             wait(for: [reported], timeout: 15)
 
-            guard let error = seen as? URLError else {
-                XCTFail("\(label): expected the layer's URLError, got \(String(describing: seen))")
+            guard case .fetchStatusError(_, .success)? = seen as? ApproovError else {
+                XCTFail("\(label): expected the error of the decision, got \(String(describing: seen))")
                 continue
             }
-            XCTAssertTrue(error.localizedDescription.contains("Failed to create required body digest"),
-                          "\(label): wrong cause: \(error.localizedDescription)")
         }
     }
 
-    /// With the digest OPTIONAL a streamed upload proceeds through the real API and is signed, but the
+    /// A streamed upload proceeds through the real API and is signed, but the
     /// signature covers no body. Asserting the signature is present matters as much as asserting the
     /// digest is absent: without it the test would pass on an unsigned upload.
-    func testUploadFromStreamedRequestWithOptionalDigestIsSignedWithoutBodyCoverage() throws {
+    func testUploadFromStreamedRequestIsSignedWithoutBodyCoverage() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: false)
-        ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
@@ -1101,7 +934,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         task.resume()
         wait(for: [done], timeout: 15)
 
-        XCTAssertNil(failure, "the streamed upload failed with an optional digest: \(String(describing: failure))")
+        XCTAssertNil(failure, "the streamed upload failed: \(String(describing: failure))")
         let sent = task.currentRequest
         XCTAssertNotNil(sent?.value(forHTTPHeaderField: "Signature"), "the streamed upload was not signed")
         XCTAssertNotNil(sent?.value(forHTTPHeaderField: "Signature-Input"), "no Signature-Input on the streamed upload")
@@ -1113,10 +946,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// never sees it either. Signed, but again with no body coverage.
     func testUploadFromFileIsSignedWithoutBodyCoverage() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: false)
-        ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
 
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("{\"upload\":\"file\"}".utf8).write(to: file)
@@ -1136,68 +965,13 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
                      "a Content-Digest appeared for a body held in a file")
     }
 
-    func testRequiredBodyDigestFailureFailsClosed() throws {
-        try reinitializeServiceWithTargetHost()
-
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true)
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "POST"
-
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
-
-        XCTAssertEqual(response.decision, .ShouldFail)
-        // a configuration error of the app's, the layer's URLError
-        guard let message = (response.error as? URLError)?.localizedDescription else {
-            return XCTFail("Expected URLError, got \(String(describing: response.error))")
-        }
-        XCTAssertTrue(message.contains("Failed to create required body digest"), "Unexpected message: \(message)")
-        XCTAssertThrowsError(try ApproovService.signRequest(request))
-    }
-
-    /// §5 Message Signature Fail-Closed Boundaries
-    ///
-    /// Unsupported signing algorithms are developer configuration errors and
-    /// must fail closed instead of being swallowed by the fail-open signing
-    /// fallback.
-    func testUnsupportedSigningAlgorithmFailsClosed() throws {
-        try reinitializeServiceWithTargetHost()
-
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setAlgorithmOverrideForTesting("unsupported")
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
-
-        XCTAssertEqual(response.decision, .ShouldFail)
-        // a configuration error of the app's, the layer's URLError
-        guard let message = (response.error as? URLError)?.localizedDescription else {
-            return XCTFail("Expected URLError, got \(String(describing: response.error))")
-        }
-        XCTAssertTrue(message.contains("Unsupported algorithm identifier"), "Unexpected message: \(message)")
-        XCTAssertThrowsError(try ApproovService.signRequest(request))
-    }
-
     /// §5 Digest Body Application
     ///
     /// The digest body (Content-Digest) for an install message signature is present
-    /// for POST, PUT, and PATCH requests when body digest is configured.
+    /// for POST, PUT, and PATCH requests.
     func testDigestBodyAppendedForPOSTPUTPATCHRequests() throws {
         try reinitializeServiceWithTargetHost()
         
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true) // Required enforces body generation
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.messageSigner = signer
 
         for method in ["POST", "PUT", "PATCH"] {
             var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))

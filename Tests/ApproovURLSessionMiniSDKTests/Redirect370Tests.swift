@@ -37,8 +37,6 @@ final class Redirect370Tests: XCTestCase {
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
         _ = try ApproovService.fetchSecureString(key: "own-key", newDef: "secret-value")
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
-        ApproovService.messageSigner = ApproovDefaultMessageSigning()
-            .setDefaultFactory(ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory())
         MockSDKAttesterProxyController.clearCallLog()
     }
 
@@ -132,7 +130,7 @@ final class Redirect370Tests: XCTestCase {
 
     func testABodyRedirectedWith307Or308KeepsItsContentDigest() throws {
         let body = Data("{\"amount\":42,\"to\":\"account-1\"}".utf8)
-        let digest = "sha-256=:" + ApproovDefaultMessageSigning.sha256(data: body).base64EncodedString() + ":"
+        let digest = "sha-256=:" + ApproovMessageSigning.sha256(data: body).base64EncodedString() + ":"
         for status in [307, 308] {
             var request = try redirect(to: base + "/after-redirect", status: status, method: "POST")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -158,7 +156,7 @@ final class Redirect370Tests: XCTestCase {
         XCTAssertEqual(echo["url"] as? String, base + "/after-redirect")
         XCTAssertEqual(echo["body"] as? String, String(decoding: body, as: UTF8.self))
         XCTAssertEqual(headers["content-digest"],
-                       "sha-256=:" + ApproovDefaultMessageSigning.sha256(data: body).base64EncodedString() + ":")
+                       "sha-256=:" + ApproovMessageSigning.sha256(data: body).base64EncodedString() + ":")
     }
 
     // the app's own delegate, which follows each redirect, adding a header or replacing the body stream
@@ -204,7 +202,7 @@ final class Redirect370Tests: XCTestCase {
         XCTAssertEqual(headers["x-app"], "app-value")
         XCTAssertEqual(echo["body"] as? String, String(decoding: body, as: UTF8.self))
         XCTAssertEqual(headers["content-digest"],
-                       "sha-256=:" + ApproovDefaultMessageSigning.sha256(data: body).base64EncodedString() + ":")
+                       "sha-256=:" + ApproovMessageSigning.sha256(data: body).base64EncodedString() + ":")
     }
 
     func testABodyStreamTheAppsDelegateReplacedIsNotDigestedAsTheOldBody() throws {

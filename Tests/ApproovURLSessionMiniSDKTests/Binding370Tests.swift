@@ -58,7 +58,7 @@ final class Binding370Tests: XCTestCase {
 
     // the pay claim the SDK makes from a binding value: base64(SHA-256(UTF-8 value))
     private func pay(_ value: String) -> String {
-        return ApproovDefaultMessageSigning.sha256(data: Data(value.utf8)).base64EncodedString()
+        return ApproovMessageSigning.sha256(data: Data(value.utf8)).base64EncodedString()
     }
 
     private func bound(_ value: String, header: String = "Authorization") throws -> URLRequest {
