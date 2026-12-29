@@ -19,7 +19,7 @@ import Foundation
 @testable import ApproovURLSessionPackage
 
 /// An instance that wraps a URLSessionTask through a proxy does not report the task's state
-/// changes; they are reported only on the wrapped task. The layer must observe the wrapped task,
+/// changes; they are reported only on the wrapped task. The package must observe the wrapped task,
 /// and must never send a task it cannot observe.
 final class WrappedTask370Tests: XCTestCase {
     private let url = URL(string: "https://example.invalid/")!

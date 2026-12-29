@@ -19,7 +19,7 @@ import Foundation
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// The layer sits between URLSession and the app's session delegate, so it must pass on the WebSocket
+/// The package sits between URLSession and the app's session delegate, so it must pass on the WebSocket
 /// callbacks the app implements: the app learns that its WebSocket opened and closed.
 final class WebSocketDelegate370Tests: XCTestCase {
     private let validInitialConfig = testAccountID

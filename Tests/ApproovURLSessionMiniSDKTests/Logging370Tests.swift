@@ -19,7 +19,7 @@ import Foundation
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// Every line the layer writes goes through its logging level: OFF writes nothing, the loggable
+/// Every line the package writes goes through its logging level: OFF writes nothing, the loggable
 /// token and per-request substitution lines are DEBUG only, an invalid exclusion pattern is an
 /// ERROR.
 final class Logging370Tests: XCTestCase {

@@ -19,7 +19,7 @@ import Foundation
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// The layer holds a task while it protects the task's request. A resume the app makes in that time,
+/// The package holds a task while it protects the task's request. A resume the app makes in that time,
 /// such as a second call to resume(), must not send the request as the app wrote it.
 final class TaskObserver372Tests: XCTestCase {
     private var base: String!
@@ -54,7 +54,7 @@ final class TaskObserver372Tests: XCTestCase {
         }
     }
 
-    // sends a request, resumes its task a second time while the layer processes it, and returns what the
+    // sends a request, resumes its task a second time while the package processes it, and returns what the
     // completion handler got
     private func sendResumingTwice(_ decision: ApproovDecision) throws -> (body: Data?, error: Error?) {
         let holding = HoldingDecider(decision)
@@ -111,7 +111,7 @@ final class TaskObserver372Tests: XCTestCase {
         task.resume()
         XCTAssertEqual(holding.entered.wait(timeout: .now() + 10), .success, "the processing did not start")
 
-        // the second resume waits before its hold until the layer has failed the task and finished with it
+        // the second resume waits before its hold until the package has failed the task and finished with it
         ApproovSessionTaskObserver.holdResumeHookForTesting = {
             holding.released.signal()
             let deadline = Date().addingTimeInterval(10)
@@ -125,7 +125,7 @@ final class TaskObserver372Tests: XCTestCase {
         XCTAssertTrue(failure is ApproovError, "the decision was not reported: \(String(describing: failure))")
     }
 
-    /// URLSession runs a completion handler on the session's delegate queue, and so does a task the layer fails.
+    /// URLSession runs a completion handler on the session's delegate queue, and so does a task the package fails.
     func testAStoppedRequestCompletesOnTheDelegateQueue() throws {
         ApproovService.setRequestDecider { _ in .fail }
         let queue = OperationQueue()

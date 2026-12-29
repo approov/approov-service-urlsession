@@ -258,7 +258,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/1411610-urlsession
      */
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        // a task the layer failed reports the error it was failed with, not its cancellation
+        // a task the package failed reports the error it was failed with, not its cancellation
         let delivered = ApproovSessionTaskObserver.takeFailure(for: task) ?? PinningURLSessionDelegate.pinningError(replacing: error)
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
             delegate.urlSession?(visible(session), task: task, didCompleteWithError: delivered)

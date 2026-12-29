@@ -19,7 +19,7 @@ import Foundation
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// Token binding. The SDK holds one binding value for the process, so the layer sets the value of the
+/// Token binding. The SDK holds one binding value for the process, so the package sets the value of the
 /// binding header and fetches the token as one step, and each token carries the value of its own
 /// request. Requests without the binding header do not wait for that step.
 final class Binding370Tests: XCTestCase {

@@ -6,10 +6,39 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [4.0.0] - YYYY-MM-DD
 
-Entries marked **Breaking** need a change in your app or your backend.
+4.0.0 is a major release. Read the migration list below before you upgrade. Entries marked **Breaking** can need a change in your app or your backend.
+
+### Migration
+- The package no longer fails a request for a fetch status by default. To stop a request for each status that the 3.7.x default stopped, set this request decider:
+
+  ```swift
+  ApproovService.setRequestDecider { outcome in
+      switch outcome.tokenFetchStatus {
+      case .success, .unprotectedURL:
+          return .proceed
+      default:
+          return .fail
+      }
+  }
+  ```
+
+- `NO_APPROOV_SERVICE` always goes ahead, also if a mutator of your app stopped it. The package never calls the request decider for it, or for `BAD_URL` and a request that is not `https`, which always go ahead too.
+- `setServiceMutator`, `getServiceMutator` and `ApproovServiceMutator`, with `.CLOSE_FAILURE`, `.ALWAYS_PROCEED` and `.DEFAULT`, are removed. To stop a request, use `setRequestDecider`. To leave a request unprocessed, use `addExclusionURLRegex`. Without a request decider, the package decides as `.ALWAYS_PROCEED` did.
+- `ApproovDefaultMessageSigning`, `SignatureParametersFactory` and `SignatureParameters` are removed. Signing is on by default. `setMessageSigningEnabled(false)` turns it off.
+- `getMessageSignature`, `getAccountMessageSignature` and `getInstallMessageSignature` are removed. The package signs requests itself.
+- `setUseApproovStatusIfNoToken` and `getUseApproovStatusIfNoToken` are removed. Your backend reads the status from the `Approov-Status` header, not from the token header.
+- `precheck` is removed. Use `fetchToken` or `fetchSecureString`, which throw with the status.
+- `updateRequestWithApproov`, `ApproovUpdateResponse` and `ApproovFetchDecision` are removed. Use `signRequest`, which returns the request or throws.
+- `ApproovRequestMutations` is removed, with the mutator that used it.
+- `setApproovHeader`, `getApproovTokenHeader`, `setApproovTraceIDHeader` and `getApproovTraceIDHeader` are removed. Use `setTokenHeader`, `getTokenHeader`, `setTraceIDHeader` and `getTraceIDHeader`.
+- `dataTaskPublisherApproov` is removed. Use `dataTaskPublisherWithApproov`, which now returns only the publisher.
+- `ApproovSessionTaskObserver` is removed, with its `enableLogging`. For the log lines of each task, use `setLoggingLevel(.debug)`.
+- `setDevKey`, `setDataHashInToken` and `getDeviceID` now throw, so call them with `try`.
+- A `switch` over `ApproovError` needs the new case `fetchStatusError`, and `networkingError` has a second value, the status.
+- Code of your own that uses the Approov SDK status `.mitmDetected` uses `.untrustedNetwork`.
 
 ### Changed
-- **Breaking:** Uses Approov iOS SDK 4.0.0. The minimum iOS version is now 15.0.
+- **Breaking:** The package uses the Approov iOS SDK 4.0.0. The minimum iOS version is now 15.0.
 - **Breaking:** The token fetch status `.mitmDetected` is now `.untrustedNetwork`, with the name `UNTRUSTED_NETWORK`.
 - **Breaking:** No token fetch status fails a request by default. After a failed token fetch, a request to one of your API domains goes out without a token header, and with the status and trace headers.
 - **Breaking:** The package never sends an empty token header. A token header that your app set stays when there is no token.
@@ -46,14 +75,7 @@ Entries marked **Breaking** need a change in your app or your backend.
 - `setStatusHeader(header:)` and `getStatusHeader()`. The `Approov-Status` header carries the name of the token fetch status, such as `NO_NETWORK`. `nil` turns it off.
 
 ### Removed
-- **Breaking:** `ApproovServiceMutator`, its standard implementations, `setServiceMutator` and `getServiceMutator`. Use `setRequestDecider(_:)` to stop a request. Use `addExclusionURLRegex(urlRegex:)` to leave a request unprocessed.
-- **Breaking:** `ApproovDefaultMessageSigning`, `SignatureParametersFactory`, `SignatureParameters`, `getMessageSignature`, `getAccountMessageSignature` and `getInstallMessageSignature`. The package signs requests itself.
-- **Breaking:** `setUseApproovStatusIfNoToken` and `getUseApproovStatusIfNoToken`. The status header carries the status.
-- **Breaking:** `precheck`. Use `fetchToken(url:)` or `fetchSecureString(key:newDef:)`, which throw with the status.
-- **Breaking:** `updateRequestWithApproov`, `ApproovUpdateResponse` and `ApproovFetchDecision`. Use `signRequest(_:sessionConfig:)`, which returns the request or throws.
-- **Breaking:** `setApproovHeader`, `getApproovTokenHeader`, `setApproovTraceIDHeader` and `getApproovTraceIDHeader`. Use `setTokenHeader`, `getTokenHeader`, `setTraceIDHeader` and `getTraceIDHeader`.
-- **Breaking:** `dataTaskPublisherApproov(for:)`. Use `dataTaskPublisherWithApproov(for:)`.
-- **Breaking:** `ApproovRequestMutations` and `ApproovSessionTaskObserver`, with its `enableLogging`. For the log lines of each task, use `setLoggingLevel(.debug)`.
+- **Breaking:** The names that the migration list gives as removed.
 
 ## [3.7.2] - YYYY-MM-DD
 

@@ -19,9 +19,9 @@ import Foundation
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// Redirects and re-sent requests. On every redirect the layer strips what it added, restoring a
+/// Redirects and re-sent requests. On every redirect the package strips what it added, restoring a
 /// substituted header to the app's placeholder if it still holds the installed value, and then treats
-/// the follow-up as a brand-new request for its target. A request the layer already protected, sent
+/// the follow-up as a brand-new request for its target. A request the package already protected, sent
 /// again, is stripped the same way before it is protected afresh.
 final class Redirect370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
@@ -214,7 +214,7 @@ final class Redirect370Tests: XCTestCase {
         let headers = (echo["headers"] as? [String: String]) ?? [:]
         XCTAssertEqual(echo["body"] as? String, String(decoding: replacement, as: UTF8.self))
         XCTAssertNotNil(headers["signature"])
-        XCTAssertNil(headers["content-digest"], "a stream the layer cannot read was given a digest")
+        XCTAssertNil(headers["content-digest"], "a stream the package cannot read was given a digest")
     }
 
     func testABodyRedirectedWith303HasNoContentDigest() throws {
@@ -291,7 +291,7 @@ final class Redirect370Tests: XCTestCase {
         session.dataTask(with: try redirect(to: base + "/after-redirect", status: 302)).resume()
         wait(for: [delegate.done!], timeout: 20)
         let seen = try XCTUnwrap(delegate.seen)
-        XCTAssertNil(seen.value(forHTTPHeaderField: "Approov-Token"), "the app's delegate saw the layer's token")
+        XCTAssertNil(seen.value(forHTTPHeaderField: "Approov-Token"), "the app's delegate saw the package's token")
         XCTAssertEqual(seen.value(forHTTPHeaderField: "Api-Key"), "own-key", "the app's delegate saw the secret")
         let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: delegate.body) as? [String: Any])
         let headers = (json["headers"] as? [String: String]) ?? [:]
@@ -300,7 +300,7 @@ final class Redirect370Tests: XCTestCase {
         XCTAssertEqual(headers["x-app"], "app-value")
     }
 
-    // MARK: a redirect the layer refuses, and redirects decided by a task delegate
+    // MARK: a redirect the package refuses, and redirects decided by a task delegate
 
     // lets the first request go ahead, and stops the redirect follow-up
     private func stopTheFollowUp() {
@@ -398,7 +398,7 @@ final class Redirect370Tests: XCTestCase {
         task.delegate = delegate
         task.resume()
         wait(for: [done], timeout: 20)
-        XCTAssertNotNil(failure, "a task delegate decided a redirect the layer must protect")
+        XCTAssertNotNil(failure, "a task delegate decided a redirect the package must protect")
         XCTAssertNil(delegate.seen, "the request was sent")
     }
 }

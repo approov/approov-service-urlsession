@@ -20,7 +20,7 @@ import Approov
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// A status that leaves the layer, in the token header or in an error, is the SDK's token fetch
+/// A status that leaves the package, in the token header or in an error, is the SDK's token fetch
 /// status name as the Android SDK spells it, never the iOS SDK's prose.
 final class StatusNames370Tests: XCTestCase {
     private let validInitialConfig = testAccountID

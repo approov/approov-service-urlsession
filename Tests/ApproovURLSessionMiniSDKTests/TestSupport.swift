@@ -23,7 +23,7 @@ import Approov
 // the account ID every test initializes with, in the account ID format the test SDK checks
 let testAccountID = "#test-account#mAxOF0ekJUOC36J5XWmVmVipOcUoEdMjhPSp2FVtyTo="
 
-// resets the layer as a new app process would, for test files that import the package without
+// resets the package as a new app process would, for test files that import the package without
 // @testable so that they see only its public surface
 func resetApproovServiceForTesting() {
     ApproovService.resetForTesting()

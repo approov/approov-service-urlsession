@@ -19,8 +19,8 @@ import Foundation
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// getLastARC reports the ARC of the most recent fetch the layer made, from the request path or a
-/// direct method, and makes no fetch of its own. The layer keeps no failure cache: every request asks
+/// getLastARC reports the ARC of the most recent fetch the package made, from the request path or a
+/// direct method, and makes no fetch of its own. The package keeps no failure cache: every request asks
 /// the SDK.
 final class FetchState370Tests: XCTestCase {
     private let validInitialConfig = testAccountID

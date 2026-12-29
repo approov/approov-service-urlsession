@@ -6,7 +6,7 @@ import CryptoKit
 import Approov
 import MockSDKTestSupport
 
-/// Integration tests for the ApproovService URLSession service layer.
+/// Integration tests for the ApproovService URLSession package.
 ///
 /// Tests are grouped by area: initialization, request processing, request decisions, pinning,
 /// message signing and secure strings.
@@ -50,7 +50,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §1 Empty Configuration (Valid Comment) / Empty Configuration (Empty Comment)
     ///
-    /// Initializing with an empty config should keep the service layer initialized
+    /// Initializing with an empty config should keep the package initialized
     /// while forwarding requests without Approov mutations.
     func testInitializeWithEmptyConfigForwardsPlainRequests() throws {
         MockSDKAttesterProxyController.reset()
@@ -104,10 +104,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
     }
 
-    /// §1 Cross-Service-Layer Same Config Initialization
+    /// §1 Several Packages, Same Config Initialization
     ///
-    /// If another service layer has already initialized the native SDK with the
-    /// same config, this service layer should still initialize successfully when
+    /// If another package has already initialized the native SDK with the
+    /// same config, this package should still initialize successfully when
     /// it is unaware of that earlier initialization.
     func testInitializeSucceedsWhenNativeSdkAlreadyInitializedWithSameConfig() throws {
         ApproovService.resetForTesting()
@@ -117,10 +117,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         XCTAssertTrue(ApproovService.isApproovEnabled())
     }
 
-    /// §1 Cross-Service-Layer Different Config Initialization
+    /// §1 Several Packages, Different Config Initialization
     ///
-    /// If another service layer has already initialized the native SDK with a
-    /// different config, this service layer should surface the native error rather
+    /// If another package has already initialized the native SDK with a
+    /// different config, this package should surface the native error rather
     /// than silently accepting it.
     func testInitializeRejectsWhenNativeSdkAlreadyInitializedWithDifferentConfig() throws {
         ApproovService.resetForTesting()
@@ -146,7 +146,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §2 Protected Request Processing / Token Binding Hash
     ///
-    /// A protected request is processed and modified by the service layer.
+    /// A protected request is processed and modified by the package.
     /// The token's `pay` claim should contain the SHA256 hash of the binding header value.
     /// Also tests header and query parameter substitution.
     func testUpdateRequestAddsTokenTraceBindingHashAndSubstitutions() throws {
@@ -231,7 +231,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §2 Exclusion URL Matching
     ///
     /// An excluded URL (using regular expression checks) should not be processed
-    /// by the service layer.
+    /// by the package.
     func testUpdateRequestCanIgnoreExcludedURL() throws {
         let exclusionStr = "^.*excluded.*$"
         ApproovService.addExclusionURLRegex(urlRegex: exclusionStr)
@@ -701,7 +701,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// connect. Observing these tasks through the full request pipeline cancelled every one of them,
     /// because the Approov token fetch rejects a wss:// URL with "bad url". The reply worker accepts
     /// the upgrade, so an answered ping proves TLS and the upgrade completed and nothing cancelled the
-    /// task. A cancellation here means the layer broke it.
+    /// task. A cancellation here means the package broke it.
     func testWebSocketToAProtectedHostIsNotCancelledByTheLayer() throws {
         try reinitializeServiceWithTargetHost()
         let session = ApproovURLSession(configuration: .ephemeral, delegate: CompletionRecordingDelegate(), delegateQueue: nil)
@@ -928,7 +928,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
                      "a Content-Digest appeared for a body that cannot be read")
     }
 
-    /// uploadTask(with:fromFile:) keeps the body in a file that URLSession reads itself, so the layer
+    /// uploadTask(with:fromFile:) keeps the body in a file that URLSession reads itself, so the package
     /// never sees it either. Signed, but again with no body coverage.
     func testUploadFromFileIsSignedWithoutBodyCoverage() throws {
         try reinitializeServiceWithTargetHost()
@@ -1155,9 +1155,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     // MARK: - §8 Version Telemetry & Release Versioning
 
-    /// §8 Versioned Service-Layer Telemetry
+    /// §8 Versioned Package Telemetry
     ///
-    /// Non-empty initialization should report the service layer name together with
+    /// Non-empty initialization should report the package name together with
     /// a concrete x.y.z version to the native SDK user-property (not a bare,
     /// version-less string). The exact version is stamped per release, so this
     /// asserts the format rather than a fixed value.

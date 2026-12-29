@@ -70,7 +70,7 @@ final class PinningTaskDelegate: NSObject, URLSessionTaskDelegate {
     }
 
     // A redirect goes through PinningURLSessionDelegate too, so the caller's delegate sees the follow-up with
-    // what the layer added stripped, and the request it chooses is protected afresh for its target.
+    // what the package added stripped, and the request it chooses is protected afresh for its target.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         pinningDelegate.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request, completionHandler: completionHandler)
     }

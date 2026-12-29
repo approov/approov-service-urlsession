@@ -83,7 +83,7 @@ public enum ApproovLogLevel: Int, Comparable {
     }
 }
 
-// ApproovService provides a mediation layer to the Approov SDK itself
+// ApproovService is the interface of the package to the Approov SDK
 public class ApproovService {
     // private initializer
     private init() {}
@@ -136,7 +136,7 @@ public class ApproovService {
         set { loggingQueue.sync { _loggingLevel = newValue } }
     }
 
-    // receives every line the layer writes, with its level, for tests
+    // receives every line the package writes, with its level, for tests
     private static var _logSink: ((ApproovLogLevel, String) -> Void)?
     static var logSink: ((ApproovLogLevel, String) -> Void)? {
         get { loggingQueue.sync { _logSink } }
@@ -144,8 +144,8 @@ public class ApproovService {
     }
 
     /**
-     * Writes one line of the layer's log, if the logging level allows its level. Every line the layer
-     * writes goes through here, so OFF silences the layer completely.
+     * Writes one line of the package's log, if the logging level allows its level. Every line the package
+     * writes goes through here, so OFF silences the package completely.
      *
      * @param level is the severity of the line
      * @param message is the line, built only if it is written
@@ -176,7 +176,7 @@ public class ApproovService {
     // map of URL regexs that should be excluded from any Approov protection, mapped to the compiled Pattern
     private static var exclusionURLRegexs: Dictionary<String, NSRegularExpression> = Dictionary()
 
-    // the ARC of the most recent fetch the layer made, from the request path or a direct method,
+    // the ARC of the most recent fetch the package made, from the request path or a direct method,
     // protected by lastARCQueue
     private static let lastARCQueue = DispatchQueue(label: "ApproovService.lastARC", qos: .userInitiated)
     private static var lastARC = ""
@@ -185,7 +185,7 @@ public class ApproovService {
     
     /**
      * Gets the Attestation Response Code (ARC) from the most recent token, secure string or custom JWT
-     * fetch made by this layer, either for a request or by a direct method. It performs no fetch of its
+     * fetch made by this package, either for a request or by a direct method. It performs no fetch of its
      * own, so it can be read after a rejected request to correlate with your backend API. An empty
      * string is returned if no fetch has been made, if the last fetch carried no
      * ARC, or if ARC is not enabled for the account.
@@ -272,13 +272,13 @@ public class ApproovService {
     }
 
     /**
-     * Indicates whether the service layer has been initialized.
+     * Indicates whether the package has been initialized.
      *
      * When initialized with an empty config string this still returns true, even
      * though Approov SDK calls are bypassed and networking proceeds without
      * Approov protection.
      *
-     * @return true if the service layer has been initialized, false otherwise
+     * @return true if the package has been initialized, false otherwise
      */
     public static func isInitialized() -> Bool {
         initializerQueue.sync {
@@ -287,9 +287,8 @@ public class ApproovService {
     }
 
     /**
-     * Indicates whether Approov protection is enabled for this service layer
-     * instance. If initialization used an empty config string then the layer is
-     * initialized but Approov protection is bypassed.
+     * Indicates whether Approov protection is enabled. If initialization used an empty config string then the
+     * package is initialized but Approov protection is bypassed.
      *
      * @return true if Approov protection is enabled, false otherwise
      */
@@ -300,10 +299,10 @@ public class ApproovService {
     }
 
     /**
-     * Indicates whether the service layer has been initialized and processes requests. This is
+     * Indicates whether the package has been initialized and processes requests. This is
      * true in bypass mode too. It is the same as isInitialized().
      *
-     * @return true if the service layer has been initialized, false otherwise
+     * @return true if the package has been initialized, false otherwise
      */
     public static func isApproovServiceEnabled() -> Bool {
         return isInitialized()
@@ -496,9 +495,9 @@ public class ApproovService {
     }
 
     /**
-     * Sets the service-layer logging level.
+     * Sets the logging level of the package.
      *
-     * This controls all logging emitted by the ApproovService layer. Set to `.debug`
+     * This controls all logging emitted by the package. Set to `.debug`
      * when collecting diagnostics for customer issues.
      *
      * @param level the desired severity level
@@ -646,15 +645,10 @@ public class ApproovService {
 
     /**
      * Adds an exclusion URL regular expression. If a URL for a request matches this regular expression
-     * then it will not be subject to any Approov protection. Note that this facility must be used with
-     * EXTREME CAUTION due to the impact of dynamic pinning. Pinning may be applied to all domains added
-     * using Approov, and updates to the pins are received when an Approov fetch is performed. If you
-     * exclude some URLs on domains that are protected with Approov, then these will be protected with
-     * Approov pins but without a path to update the pins until a URL is used that is not excluded. Thus
-     * you are responsible for ensuring that there is always a possibility of calling a non-excluded
-     * URL, or you should make an explicit call to fetchToken if there are persistent pinning failures.
-     * Conversely, use of those option may allow a connection to be established before any dynamic pins
-     * have been received via Approov, thus potentially opening the channel to a MitM.
+     * then the package does not process it. An excluded request makes no token fetch, so it does not bring new
+     * pins to the app. The check of the connection against the pins is removed only if the expression also
+     * matches the scheme, host and port alone, such as "https://api.example.com:443". The connection then
+     * relies on OS trust. An expression that does not compile changes nothing, and the package logs an error.
      *
      * @param urlRegex is the regular expression that will be compared against URLs to exclude them
      */
@@ -784,7 +778,7 @@ public class ApproovService {
 
     /**
      * Gets the name of a token fetch status, as the Android SDK names it, for the status header,
-     * error messages and logs. The iOS SDK gives prose rather than the name, so the layer holds the
+     * error messages and logs. The iOS SDK gives prose rather than the name, so the package holds the
      * names. A status this table does not know keeps the SDK's own text.
      *
      * @param status is the token fetch status
@@ -848,8 +842,8 @@ public class ApproovService {
         return Int64(Date().timeIntervalSince1970 * 1000)
     }
 
-    // the request property holding what the layer changed on a request, which never holds a value the
-    // layer installed, only its digest
+    // the request property holding what the package changed on a request, which never holds a value the
+    // package installed, only its digest
     private static let protectionKey = "io.approov.service.urlsession.protection"
 
     // a digest of a header value as the network stack keeps it, trimmed of surrounding whitespace
@@ -872,10 +866,10 @@ public class ApproovService {
     }
 
     /**
-     * Gets the record of what the layer changed on a request it protected.
+     * Gets the record of what the package changed on a request it protected.
      *
      * @param request is the request
-     * @return the record, or nil if the layer did not protect the request
+     * @return the record, or nil if the package did not protect the request
      */
     static func protectionRecord(of request: URLRequest?) -> [String: Any]? {
         guard let request else {
@@ -885,13 +879,13 @@ public class ApproovService {
     }
 
     /**
-     * Records on the protected request what the layer changed from the app's request: each header it
+     * Records on the protected request what the package changed from the app's request: each header it
      * added or changed, with the app's own value and a digest of the installed one, the URL before and
      * after query substitution, and any body set as data, with its method. The body is kept so that a 307
      * or 308 follow-up, which carries the body as a stream, can be given its body again as data.
      *
      * @param original is the request as the app made it
-     * @param protected is the request the layer protected
+     * @param protected is the request the package protected
      * @return the protected request carrying the record
      */
     private static func recordingProtection(of original: URLRequest, in protected: URLRequest) -> URLRequest {
@@ -977,13 +971,13 @@ public class ApproovService {
     }
 
     /**
-     * Strips what the layer added to a request it protected. A header still holding the value the layer
+     * Strips what the package added to a request it protected. A header still holding the value the package
      * installed is restored to the app's own value, or removed if the app had none, while a header the app
      * changed since is kept. A substituted query is restored to the app's placeholder only if the URL is
      * still the one the protection was applied to; any other URL is left exactly as it is.
      *
      * @param request is the request, which may be a later attempt of a protected request
-     * @return the request without the layer's protection
+     * @return the request without the package's protection
      */
     static func stripProtection(_ request: URLRequest) -> URLRequest {
         guard let record = protectionRecord(of: request) else {
@@ -1592,7 +1586,7 @@ public class ApproovService {
      * @throws Error if the request must not be sent: an `ApproovError` with the token fetch status if the
      *         request decider of the app stopped it, or a `URLError` for a value that a header cannot carry
      *
-     * Note: In bypass mode (service layer initialized with an empty config string,
+     * Note: In bypass mode (package initialized with an empty config string,
      * isApproovEnabled() == false), this method returns the original request unchanged without
      * Approov protection and without throwing. Callers that must enforce protection should
      * check ApproovService.isApproovEnabled() before calling signRequest.

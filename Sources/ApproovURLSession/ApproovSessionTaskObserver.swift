@@ -30,7 +30,7 @@ protocol ApproovTaskCompletionHandling: AnyObject {
 }
 
 /// Ensures that a URLSession completion handler is invoked at most once. A request the
-/// layer rejects is failed with its error and its underlying task is cancelled; URLSession's
+/// package rejects is failed with its error and its underlying task is cancelled; URLSession's
 /// cancellation callback then delivers that error in place of the cancellation.
 final class ApproovTaskCompletionGate<Value>: ApproovTaskCompletionHandling, @unchecked Sendable {
     typealias Handler = (Value?, URLResponse?, Error?) -> Void
@@ -88,11 +88,11 @@ class ApproovSessionTaskObserver: NSObject {
         /// Owning the observation token means observation stops when this registration is
         /// released, with no manual addObserver/removeObserver pairing to get wrong.
         var observation: NSKeyValueObservation?
-        /// Set, under registrationsLock, when the layer starts on the task's request and when it has
+        /// Set, under registrationsLock, when the package starts on the task's request and when it has
         /// finished with it. A resume between the two is held until the request is ready.
         var processing = false
         var done = false
-        /// Set, under registrationsLock, before the layer cancels the task for a failure, so that a resume
+        /// Set, under registrationsLock, before the package cancels the task for a failure, so that a resume
         /// held meanwhile never starts it.
         var failed = false
 
@@ -108,7 +108,7 @@ class ApproovSessionTaskObserver: NSObject {
     /// Key for the associated object holding the registration on a task.
     private static var registrationKey: UInt8 = 0
 
-    /// Key for the associated object holding the error a task was failed with by the layer.
+    /// Key for the associated object holding the error a task was failed with by the package.
     private static var failureKey: UInt8 = 0
 
     /// Key for the associated object holding a task's completion gate, for a task created with a completion
@@ -116,7 +116,7 @@ class ApproovSessionTaskObserver: NSObject {
     private static var completionKey: UInt8 = 0
 
     /**
-     * Fails a task that the layer stops after it started, such as on a redirect the app refuses. The
+     * Fails a task that the package stops after it started, such as on a redirect the app refuses. The
      * error is kept for the delegate's didCompleteWithError, and a completion handler or async caller gets
      * it in place of the cancellation or redirect response that ends the task, on the session's delegate
      * queue. The caller then ends the task.
@@ -135,11 +135,11 @@ class ApproovSessionTaskObserver: NSObject {
     }
 
     /**
-     * Takes the error the layer failed a task with, so that its completion reports that error rather than
+     * Takes the error the package failed a task with, so that its completion reports that error rather than
      * the cancellation that stopped the task.
      *
      * @param task is the task that completed
-     * @return the error the layer failed the task with, or nil if it did not
+     * @return the error the package failed the task with, or nil if it did not
      */
     static func takeFailure(for task: URLSessionTask) -> Error? {
         let failure = objc_getAssociatedObject(task, &failureKey) as? NSError
@@ -269,9 +269,9 @@ class ApproovSessionTaskObserver: NSObject {
         return false
     }
 
-    /// Takes the registration off the task and stops observing it, once the layer has finished with the
+    /// Takes the registration off the task and stops observing it, once the package has finished with the
     /// task or the task was cancelled before its first resume. A state change the task makes after this is
-    /// not the layer's to handle.
+    /// not the package's to handle.
     private func finish(_ task: URLSessionTask, _ registration: TaskRegistration) {
         registrationsLock.lock()
         registration.done = true
@@ -281,9 +281,9 @@ class ApproovSessionTaskObserver: NSObject {
         registration.observation?.invalidate()
     }
 
-    /// Holds a task that was resumed again while the layer processes its request, such as by a second
-    /// call to resume(): the task is suspended, and the layer resumes it once the request is protected.
-    /// If the layer finished in the meantime, its resume may have come before this suspend, so the task is
+    /// Holds a task that was resumed again while the package processes its request, such as by a second
+    /// call to resume(): the task is suspended, and the package resumes it once the request is protected.
+    /// If the package finished in the meantime, its resume may have come before this suspend, so the task is
     /// resumed here.
     private func holdResume(of task: URLSessionTask, _ registration: TaskRegistration) {
         ApproovSessionTaskObserver.holdResumeHookForTesting?()
@@ -313,7 +313,7 @@ class ApproovSessionTaskObserver: NSObject {
         guard ApproovService.isApproovEnabled() else { return false }
         guard let delegate = task.delegate else { return false }
         if delegate is PinningTaskDelegate { return false }
-        // a delegate that decides redirects would see, and could send on, what the layer added to the request
+        // a delegate that decides redirects would see, and could send on, what the package added to the request
         return delegate.responds(to: #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:)))
             || delegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)))
     }
@@ -321,7 +321,7 @@ class ApproovSessionTaskObserver: NSObject {
     /// Handles a state change reported by the per-task observation installed in observe(task:).
     /// The first resume starts the processing of the request, which runs at most once per task. A
     /// resume while the request is processed is held, and the registration is kept on the task until
-    /// the layer has finished with it.
+    /// the package has finished with it.
     private func handleStateChange(of task: URLSessionTask, newState: URLSessionTask.State) {
         logMessage(
             line: String(#line),
@@ -333,7 +333,7 @@ class ApproovSessionTaskObserver: NSObject {
         registrationsLock.lock()
         guard let registration = objc_getAssociatedObject(
             task, &ApproovSessionTaskObserver.registrationKey) as? TaskRegistration else {
-            // the layer has finished with the task, and this is a change it made after that
+            // the package has finished with the task, and this is a change it made after that
             registrationsLock.unlock()
             return
         }
@@ -368,7 +368,7 @@ class ApproovSessionTaskObserver: NSObject {
         // to it.
         if ApproovSessionTaskObserver.taskDelegateCouldOverridePinning(task) {
             ApproovService.log(.error, "ApproovService: Rejecting URLSession task \(task.taskIdentifier): its task delegate implements urlSession(_:didReceive:completionHandler:) or the redirect callback, and would decide server trust or redirects instead of Approov. Pass the delegate to one of the WithApproov methods, or to ApproovURLSession's initializer, so Approov protection is applied.")
-            // cancelled before the layer finishes, so that a resume held meanwhile cannot start it
+            // cancelled before the package finishes, so that a resume held meanwhile cannot start it
             task.cancel()
             finish(task, registration)
             return

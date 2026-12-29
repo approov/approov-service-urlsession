@@ -1,353 +1,283 @@
 # Advanced Options
 
-The `approov-service-urlsession` package works through an `ApproovURLSession`. After you call `initialize` with your account ID, the package adds an Approov token to each request to your API domains. The token is a signed JWT that provides proof of attestation, which your backend can check.
+The `approov-service-urlsession` package works through an `ApproovURLSession`. After you call `initialize` with your Approov config string, the package adds an Approov token to each request to your API domains. The token is a signed JWT that provides proof of attestation, which your backend can check.
 
-A standard integration of the Approov Package for URLSession needs nothing from this document. You add the dependency, initialize, and use an `ApproovURLSession`, as the [README](README.md) shows. The options below change the defaults, suitable for applications with specific needs. You can find every method used in this document in [REFERENCE.md](REFERENCE.md).
+A standard integration of the Approov Package for URLSession needs nothing from this document. You add the dependency, initialize, and use an `ApproovURLSession`, as the [README](README.md) shows. The options below change the defaults. You can find every method used in this document in [REFERENCE.md](REFERENCE.md).
 
 | What you need | Read |
 | :--- | :--- |
-| Understand what reaches your backend | [What each request carries](#what-each-request-carries), then [What happens by default](#what-happens-by-default) |
-| Change how network failures are handled | [What happens by default](#what-happens-by-default), then [Service mutators](#service-mutators) |
-| Protect request contents with signatures | [Message signing](#message-signing), then [Account Message Signing](https://docs.approov.io/operations/message-signing/account/) |
+| Understand what reaches your backend | [What each request carries](#what-each-request-carries) |
+| Stop requests in the app for a fetch status | [Stopping a request](#stopping-a-request) |
+| Check the signatures, or turn them off | [Message signing](#message-signing) |
 | Replace an embedded API secret | [Secure strings](#secure-strings) |
-| Configure startup or runtime activation | [Initialize, then configure](#initialize-then-configure), then [Bypass initialization](#bypass-initialization) |
-| Investigate an unexpected result | [Diagnostics](#diagnostics), then [Errors your app can see](#errors-your-app-can-see) |
+| Catch an initialization error, or start without Approov | [Initialization](#initialization) |
+| Know what the package does not protect | [What the package does not support](#what-the-package-does-not-support) |
+| Investigate an unexpected result | [Diagnostics](#diagnostics) |
 
 ## What each request carries
 
 What the package adds to a request depends on two things:
 
 * the kind of host: a token-protected API domain, a secrets-only API domain, or a host not protected by Approov (one you have not added)
-* the outcome of the attestation attempt for the request
+* the status of the token fetch for the request
 
-Based on the attestation outcome and the kind of host, the package and its [service mutator](#service-mutators) decide what to add to the request. They also decide whether the request goes ahead at all.
-
-| Request goes to | Outcome | What the package adds |
+| Request goes to | Status | What the package adds |
 | :--- | :--- | :--- |
-| a token-protected domain: an API domain you added to Approov | `SUCCESS` | the token header, and the trace header when the SDK gives a trace ID. Your secure strings, or the [status of each one that could not be fetched](#secure-strings). The signatures, once you install [message signing](#message-signing). A checked connection. |
-| a secrets-only domain: an API domain you added with `approov api -add <domain> -noApproovToken` | `UNPROTECTED_URL` | your secure strings, or the status of each one that could not be fetched. A checked connection. No token or trace header, and no signatures. |
+| a token-protected domain: an API domain you added to Approov | `SUCCESS` | the token header, the status header, and the trace header when the SDK gives a trace ID. Your [secure strings](#secure-strings). The [signatures](#message-signing). A checked connection. |
+| a secrets-only domain: an API domain you added with `approov api -add <domain> -noApproovToken` | `UNPROTECTED_URL` | your secure strings. A checked connection. No token, status or trace header, and no signatures. |
 | a host not protected by Approov | `UNKNOWN_URL` | nothing. The connection relies on OS trust. |
-| a token-fetch failure, to a host protected by Approov | a failure status | depends on the service mutator (see below) |
-| a token-fetch failure, to a host not protected by Approov | a failure status | nothing (see below) |
+| an API domain you added to Approov | a failure status | unless your app [stops the request](#stopping-a-request): the status header, and the trace header when the SDK gives a trace ID. No token header, no signatures and no secure strings. A checked connection. |
+| a host not protected by Approov | a failure status | nothing. |
 
-A failure status means the app could not complete the attestation. For example, there was no network, or the Approov service could not be reached. The [service mutator](#what-happens-by-default) then decides whether the request fails in the app or is sent. A request that is sent carries the `Approov-Token` header with an empty token after any prefix. If you turned on [setUseApproovStatusIfNoToken](#sending-the-status-in-the-token-header), it carries the status name instead. It has the trace header when the SDK gives a trace ID, and no secure strings.
-
-For a host not protected by Approov, the request goes out unchanged, whatever the outcome. The standard mutators never fail it in the app. Only your own mutator can, by throwing from `handleInterceptorFetchTokenResult` (see [Service mutators](#service-mutators)).
+A failure status means the app could not complete the attestation, for example because there was no network. If the app fails attestation, the token fetch returns `SUCCESS` with a token that your backend rejects.
 
 The headers your backend may receive:
 
-* `Approov-Token` carries the Approov token, or is empty (or holds the [status](#sending-the-status-in-the-token-header)) when no token could be fetched. Only your backend can tell from the token whether the app passed. See [Approov tokens](https://docs.approov.io/core-concepts/approov-tokens/architecture-and-security/).
-* `Signature` and `Signature-Input` carry the signatures, once you install [message signing](#message-signing). `Content-Digest` carries the body digest that they cover.
+* `Approov-Token` carries the Approov token. A request without a token has no token header. Only your backend can tell from the token whether the app passed. See [Approov tokens](https://docs.approov.io/core-concepts/approov-tokens/architecture-and-security/).
+* `Approov-Status` carries the status of the token fetch, such as `SUCCESS`, `NO_NETWORK` or `INTERNAL_ERROR`. It tells your backend why a request has no token. The status is information and not proof. Anyone can send or change it, so your backend must not trust a request more because of its status.
+* `Signature` and `Signature-Input` carry the [signatures](#message-signing). `Content-Digest` carries a digest of the body when the request has the body as data.
 * `Approov-TraceID` is an optional debug header. Your backend passes it through unchanged.
 
-Whatever the attestation outcome, an `ApproovURLSession` checks the TLS connection to each domain you added, token-protected or secrets-only (see [Connection validation](#connection-validation)).
+The package sets these headers itself. Where the table gives a request one of these headers, the package replaces a value that your app put on it. A token header that your app set on a request without a token stays as it is.
 
-## What happens by default
+The package processes a task when your app first resumes it. It does not process a request before `initialize`, in [bypass mode](#initialization), or to an [excluded URL](#excluding-urls). A request that is not `https` goes out as your app wrote it. [What the package does not support](#what-the-package-does-not-support) lists the other cases.
 
-The package processes a task when your app first resumes it. For every request it processes, it fetches an Approov token for the request URL. It does not process a request before `initialize` or in [bypass mode](#bypass-initialization), a [WebSocket](#websockets) upgrade, or a request to an [excluded URL](#excluding-urls). It then applies the decisions of the installed [service mutator](#service-mutators). The package provides three standard ones:
+## Stopping a request
 
-* `.CLOSE_FAILURE` keeps the 3.5.x token decisions for your API domains. A failed token fetch fails the request in the app, with an `ApproovError` as in 3.5.x.
-* `.ALWAYS_PROCEED` never fails a request because of its token fetch. Whatever the token fetch outcome, the request is sent, and your backend decides. Your backend is then the enforcement point.
-* `.DEFAULT` is the mutator installed out of the box. `setServiceMutator(nil)` puts it back, and so does each `initialize` that succeeds. `.DEFAULT` points to whatever the release considers default behaviour, which is currently `.CLOSE_FAILURE`.
+By default, no fetch status fails a request. After a failed token fetch, a request to one of your API domains goes ahead with the status header, and your backend decides.
 
-To opt in to always proceeding:
+To stop a request in the app, set a request decider, an `ApproovRequestDecider`. This is a function that gets the outcome of the fetches for one request. It returns `.proceed` or `.fail`. The outcome has the host, the token fetch status and the ARC. It also has the name and the status of each secure string that the package looked up. It never has the request, the URL, the token, a placeholder value or a secure string.
+
+Stop a request on `POOR_NETWORK`:
 
 ```swift
-ApproovService.setServiceMutator(.ALWAYS_PROCEED)
+ApproovService.setRequestDecider { outcome in
+    outcome.tokenFetchStatus == .poorNetwork ? .fail : .proceed
+}
 ```
 
-In the table below, "an Approov protected host" means one of the API domains you added to Approov, of either kind.
+Stop a request on `POOR_NETWORK` or `UNTRUSTED_NETWORK`, to one host only:
 
-| Approov token fetch status | `CLOSE_FAILURE` (default) | `ALWAYS_PROCEED` |
-| :--- | :--- | :--- |
-| `SUCCESS` | proceeds with the token, any trace header, the secure strings and, with message signing installed, the signatures | same |
-| `UNPROTECTED_URL` (secrets-only API) | proceeds with the secure strings only, no Approov headers | same |
-| `UNKNOWN_URL` (host not protected by Approov) | proceeds untouched | same |
-| `NO_APPROOV_SERVICE`, Approov protected host | proceeds with an empty token header (or the status), but no secure strings | same |
-| `NO_NETWORK`, `POOR_NETWORK`, `MITM_DETECTED`, Approov protected host | fails with `ApproovError.networkingError`, which the user can retry. With `setUseApproovStatusIfNoToken(shouldUse: true)` it proceeds with the status in the token header instead | proceeds with an empty token header (or the status), but no secure strings |
-| `BAD_URL` (the request is not https), Approov protected host | fails with `ApproovError.permanentError` | proceeds untouched |
-| any other status (`REJECTED`, `INTERNAL_ERROR`, ...), Approov protected host | fails with `ApproovError.permanentError` | proceeds with an empty token header (or the status), but no secure strings |
-| any failure status, host not protected by Approov, or any host before the app has its first Approov configuration | proceeds untouched, and no standard mutator fails it | same |
+```swift
+ApproovService.setRequestDecider { outcome in
+    guard outcome.host == "payments.example.com" else {
+        return .proceed
+    }
+    switch outcome.tokenFetchStatus {
+    case .poorNetwork, .untrustedNetwork:
+        return .fail
+    default:
+        return .proceed
+    }
+}
+```
 
-"The status" in this table means the status name in the token header, after any prefix. A request that goes ahead after a failed token fetch also carries the trace header when the SDK gives a trace ID. It is signed too, if you installed [message signing](#message-signing). A request that is not https goes ahead untouched: no Approov headers, no secure strings and no signature.
+The package does not send a request that the function stops. Your app receives `ApproovError.networkingError` for a network status, and `ApproovError.fetchStatusError` for every other status. Both carry the token fetch status, also when that status is `SUCCESS`:
 
-`NO_APPROOV_SERVICE` means the app could not reach the Approov service or its failover.
+```swift
+do {
+    let (data, response) = try await session.dataWithApproov(for: request)
+    // ...
+} catch let error as ApproovError where error.tokenFetchStatus == .poorNetwork {
+    // offer the user a retry
+}
+```
 
-These are the token fetch decisions only. Under either mutator, these still fail the request:
+The package calls the function once for each request that it processes, after the token fetch and the secure string fetches, and before the signatures. A redirect gets its own call, and so does `signRequest`. It calls the function only for an `https` request whose token fetch returned `SUCCESS` or `UNPROTECTED_URL`, or a failure status for one of your API domains. It never calls it:
 
-* a TLS connection that fails the check
-* an abort that your own hooks ask for
-* a message signing configuration error
+* for `NO_APPROOV_SERVICE`. That request always goes ahead, so that an outage of the Approov service cannot stop your app.
+* for `BAD_URL`, `UNKNOWN_URL`, or a failure status for a host that is not one of your API domains. Your API domains are the hosts that the SDK has pins for.
+* for a request that is not `https`. Such a request goes out as your app wrote it, for every status.
+* for an excluded request, before `initialize`, or in bypass mode.
 
-### Sending the status in the token header
+Write the function with care:
 
-With `ApproovService.setUseApproovStatusIfNoToken(shouldUse: true)`, a request that proceeds without a token carries the status name, such as `NO_NETWORK`, after any prefix. Under `CLOSE_FAILURE` the network statuses then proceed instead of failing, and `REJECTED` still fails. A host not protected by Approov never receives the status.
+* It must be fast and safe for threads. It runs on the thread that processes the request, and can run on several threads at the same time. It must not send a request or call a method that fetches.
+* `UNKNOWN_KEY` is common, because substitution headers often carry ordinary values. A function that stops a request for every secure string status other than `SUCCESS` also stops ordinary requests.
+* A failed attestation gives the token fetch status `SUCCESS`. The function can see the failure only as `REJECTED` for a secure string, or in the ARC if ARC is enabled on your account. Your backend must always check the token.
 
-### Errors your app can see
+The package reads the request decider and all other settings each time it processes a request. A change applies from the next request, and also to a redirect of a request in progress. `setRequestDecider(nil)` removes the function.
 
-A request that fails reports its error to the completion handler, the `async` caller or your delegate's `urlSession(_:task:didCompleteWithError:)`:
-
-* A `CLOSE_FAILURE` decision fails the request with an `ApproovError`, as in 3.5.x. Its message names the status and the URL without user info, query or fragment, for example `Approov token fetch for https://api.example.com/v1/items: NO_NETWORK`.
-* A `URLError` that your own mutator throws reaches your app unchanged.
-* If your mutator throws any other error, `ApproovError` included, the package wraps it in a `URLError` with code `.unknown`. Its message names the hook, for example `ApproovServiceMutator.handleInterceptorProcessedRequest failed: ...`. Your original error is in its `userInfo` under `NSUnderlyingErrorKey`.
-* A message signing configuration error fails the request with a `URLError`. This is a required body digest that cannot be generated, or an unsupported algorithm from a custom configuration.
-* A connection that fails the check fails with `NSURLErrorServerCertificateUntrusted`.
-
-A failed request fails alone. The session and its other tasks are not affected.
+The direct methods, such as `fetchToken`, do not use the request decider. They throw for every status other than `SUCCESS`, except that `fetchSecureString` returns `nil` for `UNKNOWN_KEY`.
 
 ## Message signing
 
-The signer, `ApproovDefaultMessageSigning`, adds RFC 9421 message signatures to every request that carries the Approov token header.
+Message signing is on by default. The package adds [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421) message signatures to every request that carries its token, as the last change it makes to the request. A request that goes ahead after a failed token fetch has no token and is not signed. Your backend needs the claims of a token to check a signature.
 
-Message signing is **off unless you install it**. If you do not need signatures, keep the default and install nothing.
+The signatures are members of one `Signature` and one `Signature-Input` header:
 
-The signer is implemented as a service mutator, so installing another mutator, passing `nil` to `setServiceMutator` or an `initialize` that succeeds removes it. The signer makes the standard decisions, the same as `CLOSE_FAILURE`. If those suit you, give it a default factory and install it right after `initialize`, as in the example. To sign under other decisions, such as `ALWAYS_PROCEED`, use [`combined(decisions:)`](#sign-with-other-decisions).
+* `install`, with the algorithm `ecdsa-p256-sha256`. It uses a key unique to the app installation. The private key is held in the Secure Enclave and never leaves the device.
+* `account`, with the algorithm `hmac-sha256`, only if your account has a message signing secret. It uses a key specific to the account and the device. The app gets this key when it passes attestation.
 
-```swift
-ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(
-    ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()))
-```
+Both signatures cover the same components:
 
-Once the signer is installed, every request that carries the Approov token header is signed with the install signature, `ecdsa-p256-sha256`. It uses a key unique to the app installation. The private key is held in the Secure Enclave and never leaves the device. Its dictionary member is `install`.
+* `@method` and `@target-uri`
+* the token header, and the trace header and the status header when the package set them
+* `Authorization`, `Content-Length` and `Content-Type`, when the request carries them
+* `Content-Digest`, a SHA-256 digest of the body, when the body is in `httpBody`
 
-You can add the account signature, `hmac-sha256`, with `setUseInstallAndAccountMessageSigning()` on the factory. It uses a shared account key, delivered to the app when it passes attestation. Its member is `account`. Both are members of the same `Signature` and `Signature-Input` headers, over the same covered components. If one signature cannot be produced, the request goes ahead with the other, or unsigned. `setUseAccountMessageSigning()` and `setUseInstallMessageSigning()` select one signature only.
+Some bodies get no `Content-Digest`, so the signatures do not cover them:
 
-Do not write a default port (`:443` for `https`, `:80` for `http`) in your request URLs. URLSession sends it, and the target URI is signed with it. A backend or edge that drops the default port, such as Cloudflare's `request.url`, then cannot rebuild the signed value. A non-default port, such as `:8443`, is fine.
+* The body of an upload task. The package would have to read the whole file or data before it sends the request.
+* A body in `httpBodyStream`. `URLSession` can read a stream only once.
 
-A request to a secrets-only API that the SDK reports as `UNPROTECTED_URL` carries no token header and is not signed. A request to an Approov protected host can go ahead after a failed token fetch. It then still carries the token header, empty or with the status. So the signer signs it too, over that value.
+To cover a body, put it in the `httpBody` of the request and use a data task.
 
-Your backend receives `Signature` and `Signature-Input` headers whose members include `install`, `account` or both. When a signature cannot be produced, the request goes ahead with the other signature or unsigned. The package logs a missing install or account signature as a warning once per process, such as `ApproovService: install message signature unavailable, signed without it`. It logs a request sent unsigned as an error once per process, such as `ApproovService: no message signature could be produced, proceeding unsigned: ...`. It logs later occurrences at `.debug`.
+Each signature has `created` and an `expires` 15 seconds later, from the server adjusted time (see [getServerAdjustedCurrentTimeMS](REFERENCE.md#getserveradjustedcurrenttimems)).
 
-Your backend verifies the signatures as [Installation Message Signing](https://docs.approov.io/operations/message-signing/installation/) and [Account Message Signing](https://docs.approov.io/operations/message-signing/account/) describe.
+**Do not write a default port in a request URL**, such as `https://api.example.com:443/`. `URLSession` sends the port, and it is part of the signed target URI. A backend or proxy that drops the default port then cannot rebuild the signed value. Another port, such as `:8443`, is not affected.
 
-### Sign with other decisions
+If one signature cannot be produced, the request goes ahead with the other one. If neither can, the request goes ahead unsigned. Signing never fails a request. The package logs a missing signature as a warning, and a request sent unsigned as an error. It logs each one at that level once per process, and later ones at debug level. If the token has no `mskid` claim, the account has no message signing secret, so a missing account signature is logged at debug level only.
 
-`ApproovDefaultMessageSigning.combined(decisions:)` returns a signer that adds both the install and the account signature. It makes the decisions of `decisions`: `.CLOSE_FAILURE`, `.ALWAYS_PROCEED`, `.DEFAULT` or a mutator of your own. `combined()` uses `.DEFAULT`, the same as `.CLOSE_FAILURE`. A signature that cannot be produced is left out, and the request goes ahead with the other signature or unsigned. Your backend can check the install signature only if the Approov token carries the install public key. Turn that on for your account with `approov policy -setInstallPubKey on` (see [installation message signing](https://docs.approov.io/operations/message-signing/installation/)). Each call returns a new `ApproovDefaultMessageSigning`, so `setDefaultFactory(_:)` and `putHostFactory(hostName:factory:)` on it change only that signer.
+When the package signs a request, it replaces the `Signature` and `Signature-Input` headers that your app set. It also replaces a `Content-Digest` header if it calculates a digest itself.
 
-```swift
-ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined(decisions: .CLOSE_FAILURE))
-
-ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined(decisions: .ALWAYS_PROCEED))
-```
-
-To sign under decisions of your own, write a mutator that makes them and pass it to `combined(decisions:)`. The signer asks your mutator for every decision. It calls your `handleInterceptorProcessedRequest` first and signs the request it returns, so a change you make there is covered by the signature. This mutator lets a request go ahead when the device has a network problem, and otherwise makes the `CLOSE_FAILURE` decisions:
+To turn signing off:
 
 ```swift
-import Approov
-import ApproovURLSessionPackage
-
-final class ProceedOnNetworkProblem: ApproovServiceMutator {
-    func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult, url: String) throws -> Bool {
-        switch approovResults.status {
-        case .noNetwork, .poorNetwork, .mitmDetected:
-            return true
-        default:
-            return try ApproovCloseFailureMutator.CLOSE_FAILURE.handleInterceptorFetchTokenResult(approovResults, url: url)
-        }
-    }
-}
-
-ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined(decisions: ProceedOnNetworkProblem()))
+ApproovService.setMessageSigningEnabled(false)
 ```
 
-When you write such a mutator:
+The package then adds no `Signature`, `Signature-Input` or `Content-Digest` header.
 
-* Do not sign in it. The signer you pass it to does that. A mutator that calls another signer gets every request signed twice. If you pass a signer, only its decisions are used.
-* Keep your `handleInterceptorProcessedRequest` safe to repeat. The package calls it again for each redirect, so the follow-up is signed again for its target. There is no hook to turn this on or off.
-
-### What the default signature covers
-
-* the request method and target URI, exactly as the request is sent, without any fragment
-* the token header, and the trace header when the package added one
-* the `Authorization`, `Content-Length` and `Content-Type` headers, when present
-* a SHA-256 `Content-Digest` of the body, when the body is in `httpBody`. The package does not digest a streamed body. A [307 or 308 redirect](#redirects) keeps its digest.
-* a `created` timestamp and a 15 second `expires`, from [getServerAdjustedCurrentTimeMS](REFERENCE.md#getserveradjustedcurrenttimems). After the app's first attestation this follows the Approov servers' clock, so a wrong device clock does not move them outside your backend's window
-
-The [SignatureParametersFactory](REFERENCE.md#signatureparametersfactory) methods change these choices, and `putHostFactory(hostName:factory:)` sets a factory for one host. A required body digest, set with `setBodyDigestConfig(_:required:)`, fails each request without a body in `httpBody`.
+Your backend can check the install signature only if the Approov token carries the install public key. Turn that on for your account with `approov policy -setInstallPubKey on`. Your backend verifies the signatures as [Installation Message Signing](https://docs.approov.io/operations/message-signing/installation/) and [Account Message Signing](https://docs.approov.io/operations/message-signing/account/) describe.
 
 ## Header names
 
-You can change the name of the token header and the trace header, and the prefix in front of the token. By default, the token goes in `Approov-Token` with no prefix, and the trace ID in `Approov-TraceID`.
-
-Change them when your backend expects the token in another header, such as `Authorization` with a `Bearer ` prefix, or does not want the trace header. Passing `nil` turns the trace header off.
+You can change the names of the token, trace and status headers, and the prefix in front of the token. By default, the token goes in `Approov-Token` with no prefix, the trace ID in `Approov-TraceID` and the status in `Approov-Status`. `nil` turns the trace header or the status header off.
 
 ```swift
-ApproovService.setTokenHeader(header: "Authorization", prefix: "Bearer ")   // default "Approov-Token", no prefix
-ApproovService.setTraceIDHeader(header: nil)                                // default "Approov-TraceID", nil disables
+ApproovService.setTokenHeader(header: "Authorization", prefix: "Bearer ")  // default "Approov-Token", no prefix
+ApproovService.setTraceIDHeader(header: nil)                               // default "Approov-TraceID", nil disables
+ApproovService.setStatusHeader(header: "X-Approov-Status")                 // default "Approov-Status", nil disables
 ```
 
-The 3.5.x names `setApproovHeader` and `setApproovTraceIDHeader` still work and are deprecated. Each `initialize` that succeeds puts these back to their defaults, so set them after it.
+## Initialization
 
-## Bypass initialization
-
-Initialize with an empty string instead of the account ID to start the package in bypass mode. In bypass mode the package is enabled but protects nothing: `isApproovServiceEnabled()` is `true` and `isApproovProtectionEnabled()` is `false`. In this mode:
-
-* requests through an `ApproovURLSession` go out with no Approov processing. There is no token, signing, secure strings or Approov connection check, only OS trust.
-* the methods that call the SDK do not call it. Those that return a result throw `ApproovError.permanentError` or return `nil`.
-
-Before any `initialize`, a request is handled the same way as in bypass mode. It is neither failed nor held. This can happen when another SDK that starts at app launch, an app extension, or a background task sends a request before your app's own start code runs.
-
-Bypass mode is a starting or fallback state. Use it, for example, while your app fetches the account ID remotely. The README example also uses it as a guard, in case the account ID does not reach the app intact.
+`initialize` is synchronous and does not wait for the network. It throws the error of the Approov SDK if the Approov config string did not reach the app intact. It also throws if the SDK is already initialized with a different Approov config string or comment. To run without Approov when that happens, catch the error and initialize with an empty string, which starts **bypass mode**:
 
 ```swift
-try ApproovService.initialize(config: "")
+import ApproovURLSessionPackage
+import os.log
+
+do {
+    try ApproovService.initialize(config: "<your-approov-config-string>")
+    // optional: log the device ID next to your own user or session ID
+    let deviceID = try ApproovService.getDeviceID() ?? ""
+    os_log("Approov protection on, device ID %{public}@", deviceID)
+} catch {
+    os_log("Approov not initialized, bypass mode: %{public}@", error.localizedDescription)
+    try? ApproovService.initialize(config: "")
+}
 ```
 
-A later `initialize` with the account ID turns Approov on at runtime, if the SDK accepts it. Like each `initialize` that succeeds, it resets the configuration to its defaults, so make your configuration calls again after it. An `ApproovURLSession` you already created protects its requests from then on.
+* `isApproovServiceEnabled()` is `true` once any `initialize` succeeded, bypass mode included.
+* `isApproovProtectionEnabled()` is `true` once the SDK is initialized. It is `false` before `initialize` and in bypass mode.
 
-Once protection is on, the package ignores an `initialize` with an empty string, and resets nothing. It logs `ApproovService already initialized with a valid config; ignoring empty configuration` at `.info`. The SDK rejects a later `initialize` with a different account ID or a different comment. The package then throws `ApproovError.initializationFailure`, and its state is unchanged. See [initialize in the reference](REFERENCE.md#initialize).
+In bypass mode, and before any `initialize`, requests go out with no Approov processing. There is no token, signature, secure string or Approov connection check, only OS trust. The methods that call the SDK throw `ApproovError.permanentError` without calling it. This can happen when another SDK, an app extension or a background task sends a request before your app calls `initialize`.
 
-## Initialize, then configure
+You can also use bypass mode as a feature flag, or while your app fetches the Approov config string remotely. A later `initialize` with the Approov config string turns Approov on. An `ApproovURLSession` you already created protects its requests from then on, and sends them on new connections. Once protection is on, the package ignores an `initialize` with an empty string.
 
-You normally initialize the package once. Call `initialize` and handle any error it throws. It is synchronous and returns without waiting for the network. Then make every configuration call your app needs, such as:
+`initialize` never resets your configuration. This covers the header names and the prefix, the binding header, the substitutions and the exclusions. It also covers the request decider, the signing switch and the logging level. Configure immediately next to `initialize`. You can also configure before it. A setting applies to requests that the package processes after you make it.
 
-* the token, trace and binding headers, and `setUseApproovStatusIfNoToken`
-* substitution headers and query parameters
-* exclusion regular expressions
-* the service mutator, and so message signing
-* the logging level
-
-Until your configuration calls run, requests use the defaults. A setting applies to requests that the package processes after you make it.
-
-```swift
-try ApproovService.initialize(config: "<your-approov-account-id>")
-ApproovService.setServiceMutator(.ALWAYS_PROCEED)
-```
-
-Configure immediately after `initialize`, before the app sends protected requests. The [README](README.md#initializing) shows where to call `initialize`.
-
-Each `initialize` that succeeds resets these settings to their defaults:
-
-* the token, trace and binding headers
-* `setUseApproovStatusIfNoToken`
-* the substitutions and the exclusions
-* the service mutator
-
-It also clears `getLastARC()`. It keeps the logging level. Any other setting made before `initialize` is lost.
-
-Two kinds of `initialize` change nothing: an empty account ID after protection is on, and a call that the SDK rejects (see [Bypass initialization](#bypass-initialization)). A repeat call with the same account ID and comment succeeds, for example from another Approov package in the same app. It resets this package's configuration too.
-
-When the SDK initializes, `initialize` logs `ApproovService: Approov SDK initialized` at `.info`. When the SDK was already initialized with the same account ID and comment, it logs `ApproovService: Approov SDK already initialized` at `.info`.
-
-### About the Approov account ID
-
-The string you pass to `initialize` looks like `#your-account#p6nZ...=`. It names your account and ends with a hash of the account's public key, which the SDK checks. The same value serves every app in the account, and it is not a secret.
+When the SDK initializes, `initialize` logs `ApproovService: initialize: Approov SDK initialized` at `.info`. In bypass mode it logs `ApproovService: initialize: bypass mode, Approov protection is off` at `.info`.
 
 ## Token binding
 
 [Token binding](https://docs.approov.io/backend-integration/token-binding/) ties the Approov token to the value of a header on the request, typically an OAuth `Authorization` header. A token then cannot be replayed with different credentials.
 
-There is no binding header by default. Set one when your requests carry a credential header, such as an OAuth `Authorization` header, whose value changes rarely, such as a long-lived OAuth token. Each new value makes the SDK fetch a new token from the Approov service.
-
 ```swift
 ApproovService.setBindingHeader(header: "Authorization")
 ```
 
-The package reads the value from the request, or else from the session configuration's `httpAdditionalHeaders`. It matches the header name without regard to case.
-
-The SDK holds one binding value for the whole app. For each request that carries the binding header, the package sets that value and fetches the token in one locked step. So each token carries the value of its own request. While one request is in this step, other requests that carry the binding header wait. Requests without it do not wait.
-
-The package binds each redirect again. Do not mix `setBindingHeader` with direct `setDataHashInToken` calls, because both set the same SDK value.
-
-The call logs `ApproovService: setBindingHeader: <name>` at `.debug`, and the token your backend receives carries the `pay` claim.
+The package reads the value from the request, or else from the `httpAdditionalHeaders` of the session configuration. Each request's token is bound to that request's own header value, also when requests with different values are in progress at once. Each new value makes the package fetch a new token. Do not call `setDataHashInToken` or `fetchToken` while requests that carry the binding header are in progress, as that can bind a token to the wrong value.
 
 ## Secure strings
 
-[Secure strings](https://docs.approov.io/backend-integration/secure-strings/) let you remove API keys and other secrets from your app. An app that passes attestation gets them at runtime from the Approov service. You put a placeholder in a request header or query parameter, and the package replaces it with the secret before the request is sent.
-
-By default there are no substitution headers or query parameters, so a secure string placeholder goes out unchanged. Register the headers and query parameters whose values are secure string keys.
+[Secure strings](https://docs.approov.io/backend-integration/secure-strings/) let you remove API keys and other secrets from your app. You put a placeholder in a request header or query parameter, and the package replaces it with the secret before the request is sent.
 
 ```swift
-ApproovService.addSubstitutionHeader(header: "X-Api-Key", prefix: nil)         // whole value is the key
-ApproovService.addSubstitutionHeader(header: "Authorization", prefix: "Bearer ") // value after the prefix is the key
+ApproovService.addSubstitutionHeader(header: "X-Api-Key", prefix: nil)            // whole value is the key
+ApproovService.addSubstitutionHeader(header: "Authorization", prefix: "Bearer ")  // value after the prefix is the key
 ApproovService.addSubstitutionQueryParam(key: "api_key")
 ```
 
-The package substitutes only on an https request to a secrets-only domain, or to a token-protected domain after a successful token fetch. If a value's secure string fetch fails, the value is replaced by the fetch status name and the request goes ahead. `UNKNOWN_KEY` is the exception: no secure string is defined for that value, so it is left as your app wrote it. Neither standard mutator fails a request because of a secure string.
+A request can carry several API keys, each under its own header or query parameter name. The package looks up only the first occurrence of a query parameter, and leaves any other occurrence as your app wrote it.
 
-Header names are matched without regard to case. The package substitutes every occurrence of a query parameter on its own, and changes nothing else in the URL.
+A secure string key has 1 to 64 characters, all from `A-Z`, `a-z`, `0-9`, `.`, `_`, `~` and `-`. The package looks up only a value that can be a key. That is the header value after its prefix, or the percent-decoded query value. The package leaves any other value as your app wrote it, for example an app token in `Authorization`. It logs a `.debug` line that names the header or the query parameter.
 
-The package leaves a placeholder as written, and logs a warning that names the header or query parameter, in two cases. The first is a cleartext request. The second is a secret that a header or the URL cannot carry unchanged. A header carries only tab and printable ASCII.
+The package substitutes a secure string only for a request with the status `SUCCESS` or `UNPROTECTED_URL`, over `https`. Only a secure string fetch that returns `SUCCESS` changes a placeholder. With any other status, the placeholder stays as your app wrote it and the request goes ahead. To get the reason, your app calls `fetchSecureString`. Header names are matched without regard to case. A header cannot be both a binding header and a substitution header. Do not give a substitution header the name of the token header, the status header or the trace header. The secure string then replaces the value that the package set.
 
-Your backend receives the secret in place of the key. When it does not, the value it receives gives the reason: a status name such as `REJECTED`, or the key itself. The package logs each fetch at `.debug`, such as `ApproovService: header substitution: X-Api-Key, REJECTED, ARC: <arc>` (see [Diagnostics](#diagnostics)).
+On a redirect, the package substitutes query parameters only if the URL is equal to the URL that your app wrote. It never looks up a value in any other URL, because the server wrote it.
+
+The package puts a secure string into a query exactly as the Approov cloud gives it. A `+` in a query value can reach your backend as a space. A secure string that a header or a query cannot carry is not substituted. A header carries only tab and printable ASCII. Your app can get such a value with `fetchSecureString` and send it in a form that your backend accepts.
+
+When your backend does not receive the secret, a log line that contains `not substituted` or `substitution:` gives the reason. Most of these log lines are at `.debug` (see [Diagnostics](#diagnostics)).
 
 ## Excluding URLs
 
-Requests whose URL contains a match for an exclusion regular expression are sent untouched, without a token fetch. The expression is not anchored, and the package compares it with the full URL, query included. Use `^` and `$` to match the whole URL. The default `handleInterceptorShouldProcessRequest` applies the exclusions. A mutator that overrides it drops them, unless it calls `ApproovCloseFailureMutator.CLOSE_FAILURE.handleInterceptorShouldProcessRequest(request)`.
-
-There are no exclusions by default. Use them for requests to your API domains that should not fetch a token, such as a health check.
+A request whose URL contains a match for an exclusion regular expression is sent untouched. The package fetches no token, adds no header, substitutes no secure string and adds no signature. The expression is not anchored, and the package compares it with the full URL, query included. The URL of a redirect target comes from the server, so its query can also match. Start each expression with `^`, the scheme and the host, as in the example below, so that it matches only the URLs that you mean.
 
 ```swift
-ApproovService.addExclusionURLRegex(urlRegex: "^https://api\\.example\\.com/health.*")
+ApproovService.addExclusionURLRegex(urlRegex: "^https://api\\.example\\.com/health")
 ```
 
-Connection checks still apply to excluded requests on domains added to Approov. Each `initialize` that succeeds resets the exclusions.
+`URLSession` decides once for each connection if it trusts the server, and requests to any path can share that connection. For the connection check, the package thus compares each expression with the scheme, host and port alone, such as `https://api.example.com:443`:
+
+* An expression for only some paths, as above, does not match that text. The connection is still checked against the Approov pins.
+* An expression for a whole host does match it, for example `"^https://api\\.example\\.com[:/]"`. **Excluding a whole API domain also removes its Approov connection check.** The connection then uses OS trust only.
+
+An excluded request makes no token fetch, so it does not bring new pins to the app. If your app sends only excluded requests to an API domain, call [fetchToken](REFERENCE.md#fetchtoken) from time to time, so that a pin change reaches the app.
 
 `addExclusionURLRegex` logs the expression at `.debug`. An invalid regular expression is logged as an error and nothing is added.
 
 ## Connection validation
 
-An `ApproovURLSession` checks the TLS connection to each domain you added to Approov, matched without regard to case or a trailing dot. It checks against the certificate public keys configured for the domain. For a domain with none defined, it falls back to the Managed Trust Roots. With neither, the connection relies on OS trust, and the package logs one warning per host.
+An `ApproovURLSession` checks the TLS connection to each domain you added to Approov. It checks against the certificate public keys configured for the domain. For a domain with none defined, it uses the Managed Trust Roots. The OS first evaluates the certificate chain. The package then compares the public key of each certificate in that chain with the keys for the domain.
 
-It is on by default for every domain you added to Approov. The OS first evaluates the certificate chain. The package then compares the public key of each certificate in that chain with the keys for the domain. A request whose connection fails either check fails with `NSURLErrorServerCertificateUntrusted`. The `dataTaskPublisherWithApproov` publisher reports `NSURLErrorCancelled` instead. If the keys cannot be read, the connection is refused. `signRequest` does not check the connection.
+The Approov token is a bearer token: whoever copies it can use it until it expires. The connection check stops an intercepting party from reading the token and the secure strings. An app that does not pin a domain can use [message signing](#message-signing) instead, if its backend checks the signatures. Signing does not hide the secure strings, the credentials of the user or the response. It does not stop an exact copy of a request in the 15 seconds before the signature expires. It does not cover a body without a `Content-Digest`.
 
-A failure logs an error that names the host, such as `ApproovService: pin verification failed for api.example.com with no match for 2 pins`.
+A request whose connection fails the check fails with `NSURLErrorServerCertificateUntrusted`. A failure logs an error that names the host, such as `ApproovService: pin verification failed for api.example.com with no match for 2 pins`.
 
-`handlePinningShouldProcessRequest` on your mutator can turn the check off. The package checks a connection once, when it is opened. So the hook can get a request that holds only the scheme, host and port. Its answer applies to every request that reuses the connection.
+The package reads the pins after every token fetch. When they change, later tasks of the session use new connections, which the package checks against the new pins. Tasks in progress complete on their connections. The task whose own token fetch brings the new pins is already in progress, so it can still use an open connection.
 
-### WebSockets
-
-WebSockets are not supported. No Approov token or secure string is added to a WebSocket upgrade. Do not put a secure string placeholder on one and expect it to be substituted.
+When the SDK cannot give the pins, the connection uses OS trust only. The package then logs an error that names the host, and reads the pins again before the next connection that it checks.
 
 ### Custom authentication challenges
 
 The package answers server trust challenges. Every other challenge, such as a client certificate or HTTP authentication, goes to your delegate. Give the delegate to the session, or to a `WithApproov` method, and implement `urlSession(_:didReceive:completionHandler:)`. A challenge for the connection, such as a client certificate, reaches only that method, never `urlSession(_:task:didReceive:completionHandler:)`, because the package decides server trust there.
 
-While Approov protection is on, the package cancels a task before it connects if the task's own `task.delegate` implements `urlSession(_:didReceive:completionHandler:)` or `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)`. That delegate would decide server trust or redirects instead of the package. Pass that delegate to the session initializer or to a `WithApproov` method instead.
+While Approov protection is on, the package cancels a task before it connects if its `task.delegate` implements one of these methods:
+
+* `urlSession(_:didReceive:completionHandler:)`
+* `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)`
+
+That delegate would decide server trust or redirects instead of the package. Pass that delegate to the session initializer or to a `WithApproov` method instead.
 
 ## Redirects
 
-A redirect is protected again for its target. First, the package removes what it added to the previous attempt: the token, trace and signature headers, and the secure strings. So none of them reaches another host, and your redirect delegate sees the request without them. Then the package processes the follow-up as a new request, with a token fetch for the target URL. The package does not substitute query parameters in the follow-up: query values from the server's `Location` are sent as the server wrote them. The only exception is a follow-up to your original request URL.
+The package processes each redirect as a new request for its target, also if it changed nothing in the first request. It builds that request from the request as your app wrote it, with the URL, method and body of the redirect. It leaves out each header that `URLSession` does not send to the target, such as `Authorization`. The token, the signatures and the secure strings of the first request never reach the target.
 
-On a 307 or 308 redirect, URLSession gives the follow-up its body as a stream, which the package does not read. So the package puts the body of the previous attempt back in `httpBody`, and the follow-up gets its `Content-Digest` again. Your redirect delegate sees that body. If your delegate sets a new body stream, the follow-up has no digest.
+Your redirect delegate gets this request first, without the changes of the package. The package then processes the request that your delegate returns, with its own token fetch and signatures. It never changes the URL of the target.
 
-A request keeps the mutator it started with, across its redirects. If that mutator fails the follow-up, a completion handler or an `async` caller gets your error. It does not get `NSURLErrorCancelled` or the redirect response.
+After a 307 or 308, the target receives the complete body. It gets a `Content-Digest` if the first request had one.
 
-Some things the package cannot do:
+If the request decider stops a redirect, your app gets that error, not the redirect response.
 
-* It follows a redirect unchanged when it did not change the first request. So a host not added to Approov that redirects into one of your API domains sends the follow-up without protection. Add every domain your app calls, redirecting aliases included.
-* It does not refresh a request held before it is sent, so a long delay can send an expired token.
-* It does not sign an HTTP authentication retry again.
-* It does not support a download resumed from resume data, which holds the original request and its expired token.
+## What the package does not support
 
-## Service mutators
-
-A service mutator, an `ApproovServiceMutator`, is the object that holds the package's decisions, such as whether a failed token fetch fails the request. It has one method for each decision, and the package asks the installed mutator at each decision point. The standard mutators and their decisions are in [What happens by default](#what-happens-by-default).
-
-Write your own mutator when your app needs a decision that the standard ones do not make. Every method has a default, the `CLOSE_FAILURE` decision, so implement only what you need. A mutator of your own that should never abort a request delegates the token decisions to `ApproovAlwaysProceedMutator.ALWAYS_PROCEED`. A mutator you install applies to requests processed after the call.
-
-The package's signer is also a mutator. To sign under decisions of your own, see [Message signing](#message-signing).
-
-The hooks:
-
-| Hook | Decides |
-| :--- | :--- |
-| `handleInterceptorShouldProcessRequest` | whether a request gets Approov processing at all (by default, every request that is not excluded) |
-| `handleInterceptorFetchTokenResult` | given the token fetch result, whether to send the request with its Approov headers, send it without them, or abort it |
-| `handleInterceptorHeaderSubstitutionResult`, `handleInterceptorQueryParamSubstitutionResult` | whether to apply a secure string substitution |
-| `handleInterceptorProcessedRequest` | final changes to the processed request. The signer signs here, so a mutator that calls it makes its own changes first |
-| `handlePinningShouldProcessRequest` | whether Approov connection checks (Managed Trust Roots or configured public keys) apply to a request |
-| `handlePrecheckResult`, `handleFetchTokenResult`, `handleFetchSecureStringResult`, `handleFetchCustomJWTResult` | how the direct methods turn a result into an error |
-
-To fail a request on your own terms, throw a `URLError` from a hook. Your app's error handling then sees an ordinary network failure (see [Errors your app can see](#errors-your-app-can-see)).
+| What you use | What the server receives | What you can use instead |
+| :--- | :--- | :--- |
+| A background session, from `URLSessionConfiguration.background(withIdentifier:)` | Nothing from the package, and your app gets no error. The connection is still checked. | An `ApproovURLSession` with a `.default` or `.ephemeral` configuration |
+| An `async` method of `URLSession` itself on an `ApproovURLSession`, such as `data(for:)` or `bytes(for:)` | Nothing. `URLSession` does not support these methods on a subclass, and your app can crash. | The [WithApproov methods](REFERENCE.md#async-methods) |
+| A WebSocket task | The upgrade request as your app wrote it, with no token and no secure string. The connection is still checked. | [fetchToken](REFERENCE.md#fetchtoken), and send the token in a header of the upgrade request or in your first message |
+| A download from resume data | The token of the first download, which can be expired | A new download |
+| A retry that `URLSession` makes for HTTP authentication | The token and the signatures of the first attempt. The package does not sign the retry again. | An `Authorization` header that your app sets on the request |
+| A request that waits before it is sent, for example with `waitsForConnectivity` | The token and the signatures from before the wait, which can be expired | A new request, when your backend rejects the token |
+| [signRequest](REFERENCE.md#signrequest) with a `URLSession` of another library | The token, the secure strings and the signatures. The package cannot check the connection, or protect a redirect of that request. | An `ApproovURLSession`, if the library lets you give it a session |
 
 ## Diagnostics
 
-The package writes a diagnostic line for each token fetch, and for each secure string fetch.
-
-These lines are written at debug level, which is off by default (see [setLoggingLevel](REFERENCE.md#setlogginglevel)).
-
-To write them, set the level in a debug build:
+The package writes a diagnostic line for each token fetch, and for each secure string it looks up. These lines are at debug level, which is off by default (see [setLoggingLevel](REFERENCE.md#setlogginglevel)).
 
 ```swift
 ApproovService.setLoggingLevel(.debug)
@@ -355,14 +285,14 @@ ApproovService.setLoggingLevel(.debug)
 
 The package writes through `os_log`, so the lines appear in the Xcode console. `.off` silences the package completely.
 
-The package never logs a token. For each request it processes, it logs the [loggable form](https://docs.approov.io/core-concepts/approov-tokens/architecture-and-security/#loggable-tokens) of the result. Its `arc` claim, the [Attestation Response Code](https://docs.approov.io/app-integration/frontend/attestation/#attestation-response-code), tells why attestation gave that result. The direct methods, such as `fetchToken`, log only the status. For example:
+The package never logs a token. For each request it processes, it logs the [loggable form](https://docs.approov.io/core-concepts/approov-tokens/architecture-and-security/#loggable-tokens) of the result. Its `arc` claim, the [Attestation Response Code](https://docs.approov.io/app-integration/frontend/attestation/#attestation-response-code), tells why attestation gave that result. For example:
 
 ```
 ApproovService: updateRequest api.example.com: {"did":"...","exp":1757400000,"arc":"IXPSB7TRK26LXE3M", ...,"sip":"a1b2c3"}
 ```
 
-The line names only the host of the request. So no path or query value, such as a substituted secure string or personal data, is logged.
+The line names only the host of the request.
 
-`ApproovService.getLastARC()` returns the ARC of the most recent fetch the package made, without making one of its own. It returns `""` before the first fetch, and when ARC is not enabled for the account.
+If the error `is sent without Approov protection` appears, `URLSession` did not accept the changes of the package. The request then went out as your app wrote it. This can happen after an OS update, so look for a new version of the package.
 
-To find the reasons behind an `arc`, see [decoding an Attestation Response Code](https://docs.approov.io/app-integration/frontend/attestation/#decoding-an-attestation-response-code). Your account's [metrics](https://docs.approov.io/operations/metrics-graphs/grafana-overview/) show the same results in aggregate. A [development signing certificate](https://docs.approov.io/operations/app-signing-certificates/development-and-testing/#development-app-signing-certificates) lets debug builds pass attestation.
+To find the reasons behind an `arc`, see [decoding an Attestation Response Code](https://docs.approov.io/app-integration/frontend/attestation/#decoding-an-attestation-response-code). A [development signing certificate](https://docs.approov.io/operations/app-signing-certificates/development-and-testing/#development-app-signing-certificates) lets debug builds pass attestation.
