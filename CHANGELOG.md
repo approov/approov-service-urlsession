@@ -20,6 +20,8 @@ Entries marked **Breaking** need a change in your app or your backend.
 - **Breaking:** `fetchToken`, `fetchSecureString` and `fetchCustomJWT` throw for each status other than `SUCCESS`. `fetchSecureString` still returns `nil` for `UNKNOWN_KEY`.
 - **Breaking:** `setDevKey`, `setDataHashInToken` and `getDeviceID` throw if Approov protection is not enabled.
 - **Breaking:** A configuration method changes nothing and logs one error for a bad argument. Bad arguments are a header name or prefix that a request cannot carry, and one header for both token binding and substitution.
+- **Breaking:** `initialize` never resets the configuration that your app set. Your app can set it before or after `initialize`.
+- **Breaking:** `initialize` throws the error of the SDK unchanged, not `ApproovError.initializationFailure`.
 - **Breaking:** Message signing is on by default. Each request that carries the token of the package gets the `install` and the `account` signature. Both cover the same components, which now include the status header.
 - **Breaking:** Message signing never fails a request. The body of an upload task and a body stream get no `Content-Digest`.
 - **Breaking:** If no signature can be produced, the `Signature`, `Signature-Input` and `Content-Digest` headers of your app stay on the request.

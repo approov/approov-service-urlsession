@@ -41,9 +41,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
         let differentConfig = "#cb-other#mAxOF0ekJUOC36J5XWmVmVipOcUoEdMjhPSp2FVtyTo="
         XCTAssertThrowsError(try ApproovService.initialize(config: differentConfig, comment: nil)) { error in
-            guard case let ApproovError.initializationFailure(message) = error else {
-                return XCTFail("Expected initializationFailure, got \(error)")
-            }
+            XCTAssertNil(error as? ApproovError, "the error of the SDK was changed")
+            let message = error.localizedDescription
             XCTAssertTrue(message.contains("Approov SDK already initialized with a different configuration"),
                           "Unexpected message: \(message)")
         }
@@ -128,10 +127,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let differentConfig = "#cb-other#mAxOF0ekJUOC36J5XWmVmVipOcUoEdMjhPSp2FVtyTo="
 
         XCTAssertThrowsError(try ApproovService.initialize(config: differentConfig, comment: nil)) { error in
-            guard case let ApproovError.initializationFailure(message) = error else {
-                return XCTFail("Expected initializationFailure, got \(error)")
-            }
-            XCTAssertEqual(message, "Error initializing Approov SDK: Approov SDK already initialized with a different configuration")
+            XCTAssertNil(error as? ApproovError, "the error of the SDK was changed")
+            XCTAssertEqual(error.localizedDescription, "Approov SDK already initialized with a different configuration")
         }
 
         XCTAssertFalse(ApproovService.isInitialized())

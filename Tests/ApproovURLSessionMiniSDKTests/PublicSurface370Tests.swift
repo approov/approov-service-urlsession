@@ -69,17 +69,6 @@ final class PublicSurface370Tests: XCTestCase {
         XCTAssertNil(ApproovService.getTraceIDHeader())
     }
 
-    func testInitializeResetsTheSharedSettings() throws {
-        ApproovService.setTokenHeader(header: "Authorization", prefix: "Bearer ")
-        ApproovService.setTraceIDHeader(header: nil)
-        ApproovService.setStatusHeader(header: nil)
-        try ApproovService.initialize(config: validInitialConfig, comment: nil)
-        XCTAssertEqual(ApproovService.getTokenHeader(), "Approov-Token")
-        XCTAssertEqual(ApproovService.getTokenPrefix(), "")
-        XCTAssertEqual(ApproovService.getTraceIDHeader(), "Approov-TraceID")
-        XCTAssertEqual(ApproovService.getStatusHeader(), "Approov-Status")
-    }
-
     func testEnabledSharedNamesMatchTheirAliases() throws {
         XCTAssertTrue(ApproovService.isApproovServiceEnabled())
         XCTAssertTrue(ApproovService.isApproovProtectionEnabled())

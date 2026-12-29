@@ -107,11 +107,11 @@ public class ApproovService {
     // the dispatch queue to manage serial access to intializer-modified variables
     private static let initializerQueue = DispatchQueue(label: "ApproovService.initializer", qos: .userInitiated)
 
-    // configuration string used for initialization
-    private static var configString: String?
-
-    // status of Approov SDK initialization
+    // whether an initialize succeeded, bypass mode included
     private static var serviceIsInitialized = false
+
+    // whether an initialize with a config string succeeded, so requests are protected
+    private static var protectionIsEnabled = false
 
     // the dispatch queue to manage serial access to other ApproovService state
     private static let stateQueue = DispatchQueue(label: "ApproovService.state", qos: .userInitiated)
@@ -203,7 +203,7 @@ public class ApproovService {
      * Gets the Attestation Response Code (ARC) from the most recent token, secure string or custom JWT
      * fetch made by this layer, either for a request or by a direct method. It performs no fetch of its
      * own, so it can be read after a rejected request to correlate with your backend API. An empty
-     * string is returned if no fetch has been made since initialization, if the last fetch carried no
+     * string is returned if no fetch has been made, if the last fetch carried no
      * ARC, or if ARC is not enabled for the account.
      *
      * @return the ARC of the most recent fetch, or an empty string
@@ -223,68 +223,49 @@ public class ApproovService {
     }
 
     /**
-     * Initializes the ApproovService with the config obtained using `approov sdk -getConfigString`
-     * or in the original onboarding email. The service layer resets its own configuration state
-     * on a successful call, including the request decider. If using a non-empty config, the platform SDK is
-     * contacted first; state is only modified after the SDK confirms success, preserving the current
-     * operating mode (protected or bypass) if the call fails.
+     * Initializes the package with the config string from `approov sdk -getConfigString` or from the
+     * onboarding email. It never changes the configuration that your app set, so your app can set it before
+     * or after this call.
      *
-     * @param config is the configuration to be used, or an empty string to bypass the actual initialization
-     * @param comment is an optional comment to be passed to the SDK
-     * @throws ApproovError if there was a problem
+     * An empty config string starts bypass mode, in which requests go out without Approov protection. A later
+     * call with a config string turns protection on. An empty config string after that is ignored.
+     *
+     * Each config string that is not empty goes to the SDK, with the comment as given. If the SDK throws, the
+     * package stays in the mode that it was in.
+     *
+     * @param config is the config string, or an empty string for bypass mode
+     * @param comment is an optional comment, which goes to the SDK unchanged
+     * @throws the error of the SDK, unchanged
      */
     public static func initialize(config: String, comment: String? = nil) throws {
         try initializerQueue.sync {
-            // If we are already initialized with a valid config, ignore any subsequent
-            // empty config initialization
-            if isApproovEnabledInternal && config.isEmpty {
-                log(.info, "ApproovService already initialized with a valid config; ignoring empty configuration")
+            if config.isEmpty {
+                if protectionIsEnabled {
+                    log(.info, "ApproovService: initialize: empty config string ignored, Approov protection is already on")
+                } else {
+                    log(.info, "ApproovService: initialize: bypass mode, Approov protection is off")
+                    serviceIsInitialized = true
+                }
                 return
             }
 
-            // Initialize the platform SDK if not in bypass mode (empty config).
-            // State is only modified after the SDK confirms success, preserving the
-            // current operating mode (protected or bypass) if the call fails.
-            if !config.isEmpty {
-                do {
-                    // Approov.initialize is an ObjC BOOL-returning method bridged to Swift as throwing.
-                    // BOOL=YES (first init)  → no throw  → SDK was just initialized.
-                    // BOOL=NO, no NSError   → Foundation._GenericObjCError code 0
-                    //                       → SDK already initialized — equivalent to boolean
-                    //                         false return on Android; log and continue.
-                    // Any other error       → genuine failure → re-throw.
-                    try Approov.initialize(config, updateConfig: "auto", comment: comment)
-                    log(.info, "ApproovService: Approov SDK initialized")
-                } catch let error {
-                    // If the error is due to the SDK being initialized already, we ignore it otherwise we throw.
-                    // This is an ObjC/Swift interop artifact: ObjC BOOL return of NO without an NSError
-                    // is bridged as Foundation._GenericObjCError with code 0.
-                    let nsError = error as NSError
-                    if nsError.code == 0, nsError.domain == "Foundation._GenericObjCError" {
-                        log(.info, "ApproovService: Approov SDK already initialized")
-                    } else {
-                        // service-layer state NOT modified — prior operating mode preserved
-                        throw ApproovError.initializationFailure(message: "Error initializing Approov SDK: \(nsError.localizedDescription)")
-                    }
+            // the SDK is the only judge of a second call, so each config string goes to it
+            do {
+                try Approov.initialize(config, updateConfig: "auto", comment: comment)
+                log(.info, "ApproovService: initialize: Approov SDK initialized")
+            } catch let error as NSError {
+                // The SDK method returns NO without an error if the SDK is already initialized with the same
+                // config string. Swift shows this as the error _GenericObjCError with code 0.
+                guard error.code == 0, error.domain == "Foundation._GenericObjCError" else {
+                    // the message of the error may quote the config string, so it is not logged
+                    log(.error, "ApproovService: initialize: Approov SDK error \(error.domain) \(error.code)")
+                    throw error
                 }
+                log(.info, "ApproovService: initialize: Approov SDK already initialized")
             }
-            // SDK succeeded (or bypass) — now reset and commit new service-layer state.
-            serviceIsInitialized = false
-            configString = config
-            stateQueue.sync {
-                bindingHeader = ""
-                approovTokenHeader = "Approov-Token"
-                approovTokenPrefix = ""
-                approovTraceIDHeader = "Approov-TraceID"
-                approovStatusHeader = "Approov-Status"
-                requestDecider = nil
-                substitutionHeaders = Dictionary()
-                substitutionQueryParams = Set()
-                exclusionURLRegexs = Dictionary()
-            }
-            lastARCQueue.sync { lastARC = "" }
             serviceIsInitialized = true
-            if !config.isEmpty {
+            if !protectionIsEnabled {
+                protectionIsEnabled = true
                 // Must match the top CHANGELOG entry (in lock-step with Package.swift releaseTAG
                 // and the podspec s.version); bump all three in a PR before tagging a release.
                 Approov.setUserProperty("approov-service-urlsession/4.0.0")
@@ -307,10 +288,6 @@ public class ApproovService {
         }
     }
 
-    private static var isApproovEnabledInternal: Bool {
-        serviceIsInitialized && !(configString?.isEmpty ?? true)
-    }
-
     /**
      * Indicates whether Approov protection is enabled for this service layer
      * instance. If initialization used an empty config string then the layer is
@@ -320,7 +297,7 @@ public class ApproovService {
      */
     public static func isApproovEnabled() -> Bool {
         initializerQueue.sync {
-            isApproovEnabledInternal
+            protectionIsEnabled
         }
     }
 
@@ -1670,7 +1647,7 @@ public class ApproovService {
         lastARCQueue.sync { lastARC = "" }
         initializerQueue.sync {
             serviceIsInitialized = false
-            configString = nil
+            protectionIsEnabled = false
         }
         stateQueue.sync {
             bindingHeader = ""
