@@ -141,6 +141,7 @@ final class ErrorSurface370Tests: XCTestCase {
     }
 
     func testAFailedTaskDoesNotInvalidateTheSession() {
+        ApproovService.setServiceMutator(.CLOSE_FAILURE)
         let delegate = SessionDelegate()
         delegate.completed = expectation(description: "task completed")
         let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
@@ -157,6 +158,7 @@ final class ErrorSurface370Tests: XCTestCase {
         let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let other = session.dataTask(with: targetURL)
+        ApproovService.setServiceMutator(.CLOSE_FAILURE)
         MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\"}}")
         let (_, error) = session.dataTaskPublisherWithApproov(for: URLRequest(url: targetURL))

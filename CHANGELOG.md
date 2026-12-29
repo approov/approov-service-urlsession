@@ -11,6 +11,16 @@ Entries marked **Breaking** need a change in your app or your backend.
 ### Changed
 - **Breaking:** Uses Approov iOS SDK 4.0.0. The minimum iOS version is now 15.0.
 - **Breaking:** The token fetch status `.mitmDetected` is now `.untrustedNetwork`, with the name `UNTRUSTED_NETWORK`.
+- **Breaking:** No token fetch status fails a request by default. After a failed token fetch, a request to one of your API domains goes out without a token header, and with the status and trace headers.
+- **Breaking:** The package never sends an empty token header. A token header that your app set stays when there is no token.
+- A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
+- A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
+
+### Added
+- `setStatusHeader(header:)` and `getStatusHeader()`. The `Approov-Status` header carries the name of the token fetch status, such as `NO_NETWORK`. `nil` turns it off.
+
+### Removed
+- **Breaking:** `setUseApproovStatusIfNoToken` and `getUseApproovStatusIfNoToken`. The status header carries the status.
 
 ## [3.7.2] - YYYY-MM-DD
 

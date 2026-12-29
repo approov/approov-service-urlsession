@@ -62,29 +62,15 @@ final class StatusNames370Tests: XCTestCase {
         }
     }
 
-    func testTheTokenHeaderCarriesTheStatusName() throws {
-        // a mutator that lets a failure proceed, so that the status reaches the token header
-        final class Proceeding: ApproovServiceMutator {
-            func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult,
-                                                   url: String) throws -> Bool {
-                return true
-            }
-        }
-        ApproovService.setServiceMutator(Proceeding())
-        ApproovService.setTokenHeader(header: "Authorization", prefix: "Bearer ")
-        ApproovService.setUseApproovStatusIfNoToken(shouldUse: true)
-        nextTokenFetch("NO_APPROOV_SERVICE")
-        let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
-        XCTAssertEqual(response.request.value(forHTTPHeaderField: "Authorization"), "Bearer NO_APPROOV_SERVICE")
-    }
-
-    func testTheDefaultTokenFailureNamesTheStatus() {
+    func testATokenFailureNamesTheStatus() {
+        ApproovService.setServiceMutator(.CLOSE_FAILURE)
         nextTokenFetch("NO_NETWORK")
         let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(response.error?.localizedDescription, "Approov token fetch for \(targetURL.absoluteString): NO_NETWORK")
     }
 
     func testTheTokenFailureShowsTheURLWithoutUserInfoQueryOrFragment() throws {
+        ApproovService.setServiceMutator(.CLOSE_FAILURE)
         let host = try XCTUnwrap(targetURL.host)
         let url = try XCTUnwrap(URL(string: "https://user:password@\(host):8443/v1/items?api_key=query-secret#part"))
         nextTokenFetch("NO_NETWORK")

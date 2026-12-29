@@ -192,8 +192,6 @@ public extension ApproovServiceMutator {
         switch status {
         case .success,
              .noApproovService:
-            // NO_APPROOV_SERVICE proceeds with an empty token header (or the status) and any trace ID, as
-            // evidence that Approov processing occurred
             return true
         case .unknownURL,
              .unprotectedURL:
@@ -203,10 +201,6 @@ public extension ApproovServiceMutator {
         case .noNetwork,
              .poorNetwork,
              .untrustedNetwork:
-            // a network failure proceeds if the status is to be sent in the token header instead
-            if ApproovService.getUseApproovStatusIfNoToken() {
-                return true
-            }
             throw ApproovStandardDecisions.made(.networkingError(message: "Approov token fetch for \(ApproovService.loggableURL(url)): " +
                                                                  ApproovService.statusName(status)))
         default:
@@ -288,7 +282,7 @@ public extension ApproovServiceMutator where Self == ApproovCloseFailureMutator 
     // the default decisions of the release, declared as the protocol so stored values keep compiling
     // when it points elsewhere; the Self constraint only lets it be written as .DEFAULT
     static var DEFAULT: ApproovServiceMutator {
-        return ApproovCloseFailureMutator.instance
+        return ApproovAlwaysProceedMutator.instance
     }
 }
 

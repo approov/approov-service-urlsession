@@ -210,10 +210,10 @@ final class CombinedSigning371Tests: XCTestCase {
         XCTAssertEqual(processed.request.value(forHTTPHeaderField: "X-Mutator"), "recorded")
         XCTAssertTrue(processed.request.value(forHTTPHeaderField: "Signature-Input")?.contains("\"x-mutator\"") ?? false)
 
-        // a REJECTED token fetch proceeds, signed, as the delegate decides
+        // a REJECTED token fetch proceeds, without a token and so unsigned, as the delegate decides
         let rejected = try update(base + "/b", tokenStatus: "REJECTED")
         XCTAssertEqual(rejected.decision, .ShouldProceed, String(describing: rejected.error))
-        XCTAssertEqual(memberNames(rejected.request), ["install"])
+        XCTAssertEqual(memberNames(rejected.request), [])
 
         // a request the delegate does not process gets nothing
         let skipped = try update(base + "/skip")
@@ -303,12 +303,12 @@ final class CombinedSigning371Tests: XCTestCase {
         }
     }
 
-    // MARK: CLOSE_FAILURE and init()
+    // MARK: init()
 
-    func testInitStillMakesTheCloseFailureDecisions() throws {
+    func testInitMakesTheDefaultDecisions() throws {
         XCTAssertEqual(String(describing: ApproovDefaultMessageSigning()), "ApproovDefaultMessageSigning")
         for status in ["NO_APPROOV_SERVICE", "NO_NETWORK", "REJECTED", "UNKNOWN_URL"] {
-            ApproovService.setServiceMutator(.CLOSE_FAILURE)
+            ApproovService.setServiceMutator(.DEFAULT)
             let expected = try update(base + "/a", tokenStatus: status)
             ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory()))
             let actual = try update(base + "/a", tokenStatus: status)
@@ -327,7 +327,7 @@ final class CombinedSigning371Tests: XCTestCase {
         ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined(decisions: .ALWAYS_PROCEED))
         let proceeded = try update(base + "/a", tokenStatus: "NO_NETWORK")
         XCTAssertEqual(proceeded.decision, .ShouldProceed, String(describing: proceeded.error))
-        XCTAssertEqual(memberNames(proceeded.request), ["install", "account"])
+        XCTAssertEqual(memberNames(proceeded.request), [])
 
         ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined(decisions: .CLOSE_FAILURE))
         XCTAssertEqual(try update(base + "/a", tokenStatus: "NO_NETWORK").decision, .ShouldRetry)

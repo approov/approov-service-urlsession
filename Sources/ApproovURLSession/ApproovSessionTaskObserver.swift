@@ -444,7 +444,8 @@ public class ApproovSessionTaskObserver: NSObject {
             let updateResponse = ApproovService.updateRequestWithApproov(
                 request: currentRequest,
                 sessionConfig: registration.sessionConfig,
-                mutator: mutator
+                mutator: mutator,
+                isCancelled: { ApproovSessionTaskObserver.isCancelled(task) }
             )
 
             switch updateResponse.decision {
@@ -485,6 +486,11 @@ public class ApproovSessionTaskObserver: NSObject {
                 task.cancel()
             }
         }
+    }
+
+    /// Tells if the app cancelled a task, or if the task ended, so that its request is not to be sent.
+    static func isCancelled(_ task: URLSessionTask) -> Bool {
+        return task.state == .canceling || task.state == .completed
     }
 
     // a task the app resumed again once its request was ready may already be running

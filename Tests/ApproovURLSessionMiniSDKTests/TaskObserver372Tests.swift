@@ -132,6 +132,7 @@ final class TaskObserver372Tests: XCTestCase {
 
     /// URLSession runs a completion handler on the session's delegate queue, and so does a task the layer fails.
     func testARejectedRequestCompletesOnTheDelegateQueue() throws {
+        ApproovService.setServiceMutator(.CLOSE_FAILURE)
         MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\", \"token\": \"\"}}")
         let queue = OperationQueue()

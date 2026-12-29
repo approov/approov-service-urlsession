@@ -97,20 +97,6 @@ final class Classification370Tests: XCTestCase {
         }
     }
 
-    func testACustomMutatorMayAbortAnUnlistedHost() throws {
-        final class OwnHostsOnly: ApproovServiceMutator {
-            func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult, url: String) throws -> Bool {
-                if approovResults.status == .noNetwork { throw URLError(.notConnectedToInternet) }
-                return true
-            }
-        }
-        ApproovService.setServiceMutator(OwnHostsOnly())
-        nextToken("NO_NETWORK")
-        let response = update(try request("https://unlisted.example.com/a"))
-        XCTAssertEqual(response.decision, .ShouldFail)
-        XCTAssertEqual((response.error as? URLError)?.code, .notConnectedToInternet)
-    }
-
     func testEveryHostIsUnlistedWhileThePinsCannotBeRead() throws {
         MockSDKAttesterProxyController.setPinsUnavailable(true)
         nextToken("NO_NETWORK")
@@ -123,7 +109,7 @@ final class Classification370Tests: XCTestCase {
         let host = try XCTUnwrap(URL(string: base)?.host)
         nextToken("NO_NETWORK")
         let response = update(try request("https://" + host.uppercased() + "./a"))
-        XCTAssertEqual(response.decision, .ShouldRetry, "a listed host is decided by the mutator")
+        XCTAssertEqual(response.request.value(forHTTPHeaderField: "Approov-Status"), "NO_NETWORK")
     }
 
     // MARK: protected channels
@@ -134,7 +120,7 @@ final class Classification370Tests: XCTestCase {
         nextToken("REJECTED")
         let response = update(try request(base + "/a", header: "Api-Key", value: "api-key"))
         XCTAssertEqual(response.request.value(forHTTPHeaderField: "Api-Key"), "api-key", "no status for no fetch")
-        XCTAssertEqual(response.request.value(forHTTPHeaderField: "Approov-Token"), "")
+        XCTAssertNil(response.request.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertEqual(secureStringFetches(), [])
     }
 

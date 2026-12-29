@@ -61,7 +61,7 @@ public class ApproovDefaultMessageSigning: ApproovServiceMutator, CustomStringCo
     private var installMessageSignatureProviderForTesting: ((String) -> String?)?
     private var accountMessageSignatureProviderForTesting: ((String) -> String?)?
 
-    // the mutator that makes the decisions, or nil for the CLOSE_FAILURE decisions of init()
+    // the mutator that makes the decisions, or nil for the ALWAYS_PROCEED decisions of init()
     private let decisions: ApproovServiceMutator?
 
     /**
@@ -117,9 +117,9 @@ public class ApproovDefaultMessageSigning: ApproovServiceMutator, CustomStringCo
         return combined(decisions: .DEFAULT)
     }
 
-    // the mutator that makes the decisions, CLOSE_FAILURE if none was given
+    // the mutator that makes the decisions, ALWAYS_PROCEED if none was given
     private var decider: ApproovServiceMutator {
-        return decisions ?? ApproovCloseFailureMutator.instance
+        return decisions ?? ApproovAlwaysProceedMutator.instance
     }
 
     public var description: String {
@@ -325,8 +325,8 @@ public class ApproovDefaultMessageSigning: ApproovServiceMutator, CustomStringCo
 
     @available(*, deprecated, message: "Use handleInterceptorProcessedRequest instead.")
     public func processedRequest(_ request: URLRequest, changes: ApproovRequestMutations) throws -> URLRequest {
-        // If the request doesn't have an Approov token, we don't need to sign it
-        if request.value(forHTTPHeaderField: ApproovService.getTokenHeader()) != nil {
+        // only a request that carries the token of the package is signed, not one with a token header of the app
+        if changes.getTokenHeaderKey() != nil && request.value(forHTTPHeaderField: ApproovService.getTokenHeader()) != nil {
             // Generate and add a message signature
             let provider = ApproovURLSessionComponentProvider(request: request)
             guard let params = try buildSignatureParameters(provider: provider, changes: changes) else {

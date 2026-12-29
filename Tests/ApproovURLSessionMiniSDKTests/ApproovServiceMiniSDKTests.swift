@@ -217,9 +217,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §2 Missing Artifacts Fallback
     ///
     /// When the Approov service is unavailable (NO_APPROOV_SERVICE), the request
-    /// proceeds with an empty token header and the trace ID, as evidence that Approov
-    /// processing occurred (3.7.0; 3.5.x sent neither).
-    func testUpdateRequestNoApproovServiceProceedsWithAnEmptyToken() throws {
+    /// proceeds without a token header, with the status and trace headers.
+    func testUpdateRequestNoApproovServiceProceedsWithItsStatus() throws {
         try reinitializeServiceWithTargetHost()
         setDirective(
             """
@@ -236,7 +235,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let reply = fetchNetworkReply(for: request)
 
         XCTAssertNotNil(reply, "Expected to receive a reply from worker when proceeding without token")
-        XCTAssertEqual(getHeader(from: reply, key: "Approov-Token"), "")
+        XCTAssertNil(getHeader(from: reply, key: "Approov-Token"))
+        XCTAssertEqual(getHeader(from: reply, key: "Approov-Status"), "NO_APPROOV_SERVICE")
         XCTAssertNotNil(getHeader(from: reply, key: "Approov-TraceID"))
     }
 
@@ -397,6 +397,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// networking errors.
     func testSignRequestThrowsNetworkingErrorForRetryDecision() throws {
         try reinitializeServiceWithTargetHost()
+        ApproovService.setServiceMutator(.CLOSE_FAILURE)
         setDirective(
             """
             {
@@ -424,6 +425,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// permanent errors.
     func testSignRequestThrowsPermanentErrorForFailDecision() throws {
         try reinitializeServiceWithTargetHost()
+        ApproovService.setServiceMutator(.CLOSE_FAILURE)
         setDirective(
             """
             {
