@@ -17,7 +17,7 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// Query values on a redirect. The query of a redirect follow-up is sent as the server wrote it in
 /// `Location`: the package substitutes only the placeholders of the app's own request URL. Header
@@ -29,7 +29,7 @@ final class RedirectQuery371Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -37,12 +37,12 @@ final class RedirectQuery371Tests: XCTestCase {
         _ = try ApproovService.fetchSecureString(key: "query-key", newDef: "query-secret")
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
         ApproovService.addSubstitutionQueryParam(key: "k")
-        MiniSDKAttesterProxyController.clearCallLog()
+        MockSDKAttesterProxyController.clearCallLog()
     }
 
     override func tearDown() {
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -69,7 +69,7 @@ final class RedirectQuery371Tests: XCTestCase {
         let headers = (echo["headers"] as? [String: String]) ?? [:]
 
         XCTAssertEqual(echo["url"] as? String, target, "the query of the Location was rewritten")
-        XCTAssertFalse(MiniSDKAttesterProxyController.callLog().contains("fetchSecureStringAndWait:query-key"),
+        XCTAssertFalse(MockSDKAttesterProxyController.callLog().contains("fetchSecureStringAndWait:query-key"),
                        "a secure string was fetched for a name the server chose")
         XCTAssertNotNil(headers["approov-token"], "the follow-up was not protected")
         XCTAssertEqual(headers["api-key"], "secret-value", "the app's header placeholder was not substituted on the follow-up")

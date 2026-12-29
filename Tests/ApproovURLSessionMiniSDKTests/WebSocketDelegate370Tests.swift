@@ -17,25 +17,24 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// The layer sits between URLSession and the app's session delegate, so it must pass on the WebSocket
 /// callbacks the app implements: the app learns that its WebSocket opened and closed.
-@available(iOS 13.0, *)
 final class WebSocketDelegate370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
     }
 
     override func tearDown() {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }

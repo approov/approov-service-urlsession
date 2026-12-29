@@ -19,7 +19,7 @@ import Foundation
 import CryptoKit
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// Message signing on the wire: off out of the box, the install signature by default, both members of
 /// one dictionary when asked, the other member when one cannot be produced, the derived components from
@@ -31,8 +31,8 @@ final class Signing370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -40,7 +40,7 @@ final class Signing370Tests: XCTestCase {
 
     override func tearDown() {
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -99,7 +99,7 @@ final class Signing370Tests: XCTestCase {
 
     func testTheOtherMemberIsSentWhenOneCannotBeProduced() throws {
         // a device with no install key, which the SDK reads from the first initialization's options
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         try ApproovService.initialize(config: validInitialConfig, comment: "options:no-install-key")
         let request = try sign(base + "/a", factory: ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
@@ -260,7 +260,7 @@ final class Signing370Tests: XCTestCase {
     }
 
     func testSignatureTimesFollowTheApproovServersClock() throws {
-        MiniSDKAttesterProxyController.setServerTimeOffsetMS(3_600_000)
+        MockSDKAttesterProxyController.setServerTimeOffsetMS(3_600_000)
         let request = try sign(base + "/a", factory: ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory())
         let input = try XCTUnwrap(members(request.value(forHTTPHeaderField: "Signature-Input")).first).1
         let created = try XCTUnwrap(input.components(separatedBy: ";created=").last?.components(separatedBy: ";").first.flatMap { Int64($0) })
@@ -271,7 +271,7 @@ final class Signing370Tests: XCTestCase {
     }
 
     func testServerTimeNeedsProtection() throws {
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         try ApproovService.initialize(config: "", comment: nil)
         XCTAssertThrowsError(try ApproovService.getServerAdjustedCurrentTimeMS()) { error in

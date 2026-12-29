@@ -19,7 +19,7 @@ import Foundation
 import Combine
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// The errors a request can fail with. A standard decision keeps its 3.5.x ApproovError. The app's own
 /// abort, a URLError, reaches the app unchanged. Anything else a hook throws, an ApproovError the app's
@@ -34,8 +34,8 @@ final class ErrorSurface370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.error)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -49,7 +49,7 @@ final class ErrorSurface370Tests: XCTestCase {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -105,7 +105,7 @@ final class ErrorSurface370Tests: XCTestCase {
         }
         for mutator in [ApproovCloseFailureMutator.CLOSE_FAILURE, Delegating()] as [ApproovServiceMutator] {
             ApproovService.setServiceMutator(mutator)
-            MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+            MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
                 "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"NO_NETWORK\"}}")
             let response = update()
             XCTAssertEqual(response.decision, .ShouldRetry, String(describing: mutator))
@@ -145,20 +145,19 @@ final class ErrorSurface370Tests: XCTestCase {
         delegate.completed = expectation(description: "task completed")
         let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\"}}")
         session.dataTask(with: targetURL).resume()
         wait(for: [delegate.completed!], timeout: 20)
         XCTAssertFalse(delegate.invalidated, "one failed request told the app its session became invalid")
     }
 
-    @available(iOS 13.0, *)
     func testAFailedPublisherLeavesTheOtherTasksAlone() {
         let delegate = SessionDelegate()
         let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let other = session.dataTask(with: targetURL)
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\"}}")
         let (_, error) = session.dataTaskPublisherWithApproov(for: URLRequest(url: targetURL))
         XCTAssertNotNil(error)

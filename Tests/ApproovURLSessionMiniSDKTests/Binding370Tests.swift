@@ -17,7 +17,7 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// Token binding. The SDK holds one binding value for the process, so the layer sets the value of the
 /// binding header and fetches the token as one step, and each token carries the value of its own
@@ -28,8 +28,8 @@ final class Binding370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: testAccountID, comment: nil)
@@ -37,7 +37,7 @@ final class Binding370Tests: XCTestCase {
     }
 
     override func tearDown() {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -99,7 +99,7 @@ final class Binding370Tests: XCTestCase {
         let response = ApproovService.updateRequestWithApproov(request: try bound("Bearer mixed-case"), sessionConfig: nil)
         let token = try XCTUnwrap(response.request.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertEqual(claims(token)?["pay"] as? String, pay("Bearer mixed-case"))
-        XCTAssertEqual(MiniSDKAttesterProxyController.callLog().filter { $0.hasPrefix("setDataHashInToken:") },
+        XCTAssertEqual(MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("setDataHashInToken:") },
                        ["setDataHashInToken:Bearer mixed-case"])
     }
 

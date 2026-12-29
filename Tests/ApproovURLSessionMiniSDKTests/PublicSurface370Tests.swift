@@ -18,7 +18,7 @@ import XCTest
 import Foundation
 // a plain import, not @testable: this file only compiles if every name it uses is public
 import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// The 3.7.0 common interface as an app sees it: the shared names, their 3.5.x aliases, and the
 /// reset that every initialize applies to them.
@@ -27,15 +27,15 @@ final class PublicSurface370Tests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         resetApproovServiceForTesting()
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
     }
 
     override func tearDown() {
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         resetApproovServiceForTesting()
         super.tearDown()
     }
@@ -96,7 +96,7 @@ final class PublicSurface370Tests: XCTestCase {
 
     func testSetInstallAttributesNeedsProtection() throws {
         XCTAssertNoThrow(try ApproovService.setInstallAttributes("signed.install.attributes"))
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         resetApproovServiceForTesting()
         try ApproovService.initialize(config: "", comment: nil)
         XCTAssertTrue(ApproovService.isApproovServiceEnabled())

@@ -17,7 +17,7 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// Redirects and re-sent requests. On every redirect the layer strips what it added, restoring a
 /// substituted header to the app's placeholder if it still holds the installed value, and then treats
@@ -30,8 +30,8 @@ final class Redirect370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -39,12 +39,12 @@ final class Redirect370Tests: XCTestCase {
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
         ApproovService.setServiceMutator(ApproovDefaultMessageSigning()
             .setDefaultFactory(ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()))
-        MiniSDKAttesterProxyController.clearCallLog()
+        MockSDKAttesterProxyController.clearCallLog()
     }
 
     override func tearDown() {
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -109,9 +109,9 @@ final class Redirect370Tests: XCTestCase {
         XCTAssertNotNil(echo.headers["approov-token"])
         XCTAssertNotNil(echo.headers["signature"])
         XCTAssertEqual(echo.headers["api-key"], "secret-value")
-        let fetches = MiniSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchApproovTokenAndWait:") }
+        let fetches = MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchApproovTokenAndWait:") }
         XCTAssertEqual(fetches.last, "fetchApproovTokenAndWait:" + target, "no token was fetched for the target")
-        XCTAssertFalse(MiniSDKAttesterProxyController.callLog().contains("fetchSecureStringAndWait:secret-value"))
+        XCTAssertFalse(MockSDKAttesterProxyController.callLog().contains("fetchSecureStringAndWait:secret-value"))
     }
 
     // sends a request and returns the echo of the last hop as JSON
@@ -235,10 +235,10 @@ final class Redirect370Tests: XCTestCase {
         request.setValue("own-key", forHTTPHeaderField: "Api-Key")
         let first = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
         XCTAssertEqual(first.request.value(forHTTPHeaderField: "Api-Key"), "secret-value")
-        MiniSDKAttesterProxyController.clearCallLog()
+        MockSDKAttesterProxyController.clearCallLog()
         let again = ApproovService.updateRequestWithApproov(request: first.request, sessionConfig: nil)
         XCTAssertEqual(again.request.value(forHTTPHeaderField: "Api-Key"), "secret-value")
-        XCTAssertEqual(MiniSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchSecureStringAndWait:") },
+        XCTAssertEqual(MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchSecureStringAndWait:") },
                        ["fetchSecureStringAndWait:own-key"], "the secret was looked up as a key")
         XCTAssertNotEqual(again.request.value(forHTTPHeaderField: "Approov-Token"), first.request.value(forHTTPHeaderField: "Approov-Token"))
     }

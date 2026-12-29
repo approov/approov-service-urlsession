@@ -18,7 +18,7 @@ import XCTest
 import Foundation
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// The signer under the decisions of another mutator. The signer makes the given mutator's decisions at
 /// every hook and signs the request that mutator processed, so a change it makes is covered by the
@@ -30,7 +30,7 @@ final class CombinedSigning371Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -38,7 +38,7 @@ final class CombinedSigning371Tests: XCTestCase {
 
     override func tearDown() {
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -54,7 +54,7 @@ final class CombinedSigning371Tests: XCTestCase {
     }
 
     private func directive(_ operation: String, _ status: String) {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"\(operation)\", \"response\": {\"status\": \"\(status)\", \"token\": \"\"}}")
     }
 

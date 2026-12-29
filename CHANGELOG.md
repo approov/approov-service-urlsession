@@ -4,6 +4,14 @@ All notable changes to this package will be documented in this file.
 
 The format is based on Keep a Changelog and this project adheres to Semantic Versioning.
 
+## [4.0.0] - YYYY-MM-DD
+
+Entries marked **Breaking** need a change in your app or your backend.
+
+### Changed
+- **Breaking:** Uses Approov iOS SDK 4.0.0. The minimum iOS version is now 15.0.
+- **Breaking:** The token fetch status `.mitmDetected` is now `.untrustedNetwork`, with the name `UNTRUSTED_NETWORK`.
+
 ## [3.7.2] - YYYY-MM-DD
 
 ### Fixed

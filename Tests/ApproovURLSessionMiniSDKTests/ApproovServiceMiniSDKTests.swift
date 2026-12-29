@@ -4,7 +4,7 @@ import Combine
 import CryptoKit
 @testable import ApproovURLSessionPackage
 import Approov
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// Integration tests for the ApproovService URLSession service layer.
 ///
@@ -16,8 +16,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try initializeService(comment: nil)
@@ -26,7 +26,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     override func tearDown() {
         cancellables.removeAll()
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -55,10 +55,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// Initializing with an empty config should keep the service layer initialized
     /// while forwarding requests without Approov mutations.
     func testInitializeWithEmptyConfigForwardsPlainRequests() throws {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
         let domainsJSON = "\"protectedDomains\": [\"\(targetHost)\"]"
-        MiniSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
+        MockSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: "", comment: nil)
@@ -78,10 +78,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// Initializing first with an empty config should allow a later valid config
     /// to enable Approov protection at runtime.
     func testInitializeWithEmptyConfigCanLaterEnableApproov() throws {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
         let domainsJSON = "\"protectedDomains\": [\"\(targetHost)\"]"
-        MiniSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
+        MockSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: "", comment: nil)
@@ -283,7 +283,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     ///
     /// Verifies that Combine's dataTaskPublisher correctly receives Approov-mutated
     /// request headers (token and trace ID).
-    @available(macOS 10.15, *)
     func testDataTaskPublisherWithApproovSendsMutatedRequest() throws {
         try reinitializeServiceWithTargetHost()
 
@@ -456,18 +455,18 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §3 Custom Mutators / Decision Overrides
     ///
-    /// Overriding the default fail-closed behavior for MITM_DETECTED via a custom
+    /// Overriding the default fail-closed behavior for UNTRUSTED_NETWORK via a custom
     /// ApproovServiceMutator allows the request to proceed without a token.
     func testServiceMutatorOverridesFailClosedBehavior() throws {
         try reinitializeServiceWithTargetHost()
         
-        // Simulating MITM_DETECTED which normally throws a networkingError
+        // Simulating UNTRUSTED_NETWORK which normally throws a networkingError
         setDirective(
             """
             {
               "operation": "fetchApproovToken",
               "response": {
-                "status": "MITM_DETECTED"
+                "status": "UNTRUSTED_NETWORK"
               }
             }
             """
@@ -491,7 +490,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     func testPinningAcceptAny() throws {
         try reinitializeServiceWithTargetHost()
         
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"acceptAny\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"acceptAny\": true}")
         
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         let reply = fetchNetworkReply(for: request)
@@ -507,7 +506,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         try reinitializeServiceWithTargetHost()
         
         // Set pinning failure directive
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         
         let expectation = self.expectation(description: "network request failure")
         var receivedError: Error?
@@ -551,7 +550,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         XCTAssertNil(receivedError1, "Expected first request to succeed")
         
         // Now rotate pins to trigger failure, and we must create a new session since URLSession caches connections natively
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         session.invalidateAndCancel()
         session = ApproovURLSession(configuration: URLSessionConfiguration.ephemeral)
         
@@ -773,9 +772,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     private func initBypassMode() throws {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
-        MiniSDKAttesterProxyController.loadScenarioJSON(
+        MockSDKAttesterProxyController.loadScenarioJSON(
             scenarioJSON(caseName: uniqueCaseName(prefix: "bypass"), body: "\"protectedDomains\": [\"\(targetHost)\"]"))
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
@@ -784,7 +783,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// Approov disabled, app session delegate refuses, task delegate implements only the
     /// task-level callback. The app's session delegate must still decide, and must still refuse.
-    @available(iOS 15.0, *)
     func testAppSessionDelegateStillDecidesInBypassMode() async throws {
         try initBypassMode()
         let appSessionDelegate = RefusingSessionDelegate()
@@ -802,7 +800,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     /// Approov disabled. A classic task with a plain session-level auth callback must run.
-    @available(iOS 15.0, *)
     func testClassicTaskWorksInBypassMode() throws {
         try initBypassMode()
         let session = ApproovURLSession(configuration: .ephemeral)
@@ -844,7 +841,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// because the Approov token fetch rejects a wss:// URL with "bad url". The reply worker accepts
     /// the upgrade, so an answered ping proves TLS and the upgrade completed and nothing cancelled the
     /// task. A cancellation here means the layer broke it.
-    @available(iOS 15.0, *)
     func testWebSocketToAProtectedHostIsNotCancelledByTheLayer() throws {
         try reinitializeServiceWithTargetHost()
         let session = ApproovURLSession(configuration: .ephemeral, delegate: CompletionRecordingDelegate(), delegateQueue: nil)
@@ -865,10 +861,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// Pinning still applies to the upgrade, through the session delegate. Verified non-vacuous:
     /// remove the forced pin failure and this test fails, because the upgrade then completes, as in the
     /// positive path above, rather than being cancelled.
-    @available(iOS 15.0, *)
     func testWebSocketUpgradeIsPinned() throws {
         try reinitializeServiceWithTargetHost()
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         let recorder = CompletionRecordingDelegate()
         let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -884,7 +879,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// The guard covers WebSocket tasks: a task delegate that would answer the server-trust challenge
     /// is rejected. Contrast with the positive path, which is not cancelled.
-    @available(iOS 15.0, *)
     func testWebSocketTaskDelegateCannotDisplacePinning() throws {
         try reinitializeServiceWithTargetHost()
         let recorder = CompletionRecordingDelegate()
@@ -907,7 +901,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// forwards that callback with delegate.urlSession?(...), which is a no-op when the caller has not
     /// implemented it. The completion handler is then never called and the task never finishes.
     /// Exercised on an upload task, which is the shape that has no completion-handler variant in play.
-    @available(iOS 15.0, *)
     func testPartialDataDelegateDoesNotHangAnUpload() throws {
         try reinitializeServiceWithTargetHost()
         let caller = PartialDataDelegate()
@@ -1032,7 +1025,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// body as a parameter or a file, never in request.httpBody, which is the only place the signer
     /// looks. So an upload is signed over its method, target and headers, and the body is not covered.
     /// Contrast with a dataTask carrying the same bytes in httpBody, which is covered.
-    @available(iOS 15.0, *)
     func testNoUploadTaskShapeCarriesABodyDigest() throws {
         try reinitializeServiceWithTargetHost()
         let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
@@ -1064,7 +1056,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// "some error happened" would also be satisfied by a network failure or a pinning rejection and
     /// would not establish the cause. The real error reaches a completion handler where there is one,
     /// and the session delegate's didCompleteWithError where there is not; the session stays valid.
-    @available(iOS 15.0, *)
     func testRequiredBodyDigestFailsEveryUploadShapeClosed() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("{\"upload\":\"file\"}".utf8).write(to: file)
@@ -1123,7 +1114,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// With the digest OPTIONAL a streamed upload proceeds through the real API and is signed, but the
     /// signature covers no body. Asserting the signature is present matters as much as asserting the
     /// digest is absent: without it the test would pass on an unsigned upload.
-    @available(iOS 15.0, *)
     func testUploadFromStreamedRequestWithOptionalDigestIsSignedWithoutBodyCoverage() throws {
         try reinitializeServiceWithTargetHost()
         let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
@@ -1156,7 +1146,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// uploadTask(with:fromFile:) keeps the body in a file that URLSession reads itself, so the layer
     /// never sees it either. Signed, but again with no body coverage.
-    @available(iOS 15.0, *)
     func testUploadFromFileIsSignedWithoutBodyCoverage() throws {
         try reinitializeServiceWithTargetHost()
         let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
@@ -1477,7 +1466,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// Runs an upload task through the real API and reports the error it completed with, so a
     /// fail-closed outcome can be asserted at the task level rather than on the request processor.
-    @available(iOS 15.0, *)
     private func uploadTaskFailure(for request: URLRequest, fromFile file: URL? = nil, from data: Data? = nil, streamed: Bool = false) -> Error? {
         let expectation = self.expectation(description: "upload failure")
         var failure: Error?
@@ -1602,11 +1590,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     private func reinitializeService(scenarioJSON: String? = nil, comment: String? = nil) throws {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         // a fresh SDK, which also reads the options of an options: comment
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         if let scenarioJSON {
-            MiniSDKAttesterProxyController.loadScenarioJSON(scenarioJSON)
+            MockSDKAttesterProxyController.loadScenarioJSON(scenarioJSON)
         }
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
@@ -1614,7 +1602,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     private func setDirective(_ json: String) {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(json)
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(json)
     }
 
     private func uniqueCaseName(prefix: String) -> String {
@@ -1713,7 +1701,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// was supplied, from the inherited `configuration`. ApproovURLSession never initialises its
     /// URLSession base, so that configuration carried none of the caller's headers, timeouts,
     /// cookie storage or cache. Each method must send the request with the session's configuration.
-    @available(iOS 15.0, *)
     func testAsyncMethodsWithDelegateUseTheSessionConfiguration() async throws {
         try reinitializeServiceWithTargetHost()
         let marker = "async-delegate-config-marker"
@@ -1762,7 +1749,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// A delegate passed to an async convenience method must be released once the request
     /// completes. Previously the per-call URLSession was never invalidated, and a URLSession
     /// retains its delegate until it is, so every such call leaked the session and the delegate.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithDelegateReleasesTheDelegate() async throws {
         let session = ApproovURLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
@@ -1786,10 +1772,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// whenever the task delegate implements urlSession(_:didReceive:completionHandler:). A delegate
     /// passed to an async convenience method must still be subject to Approov pinning: this one
     /// accepts any certificate, and the request must still fail on a pin mismatch.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithDelegateStillEnforcesPinning() async throws {
         try reinitializeServiceWithTargetHost()
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         let session = ApproovURLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
@@ -1805,7 +1790,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// Async methods wrap challenge delegates, so the classic-task guard must permit them.
     /// This positive path complements the forced pin-mismatch test above.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithSessionLevelChallengeDelegateStillRuns() async throws {
         try reinitializeServiceWithTargetHost()
         let session = ApproovURLSession(configuration: .ephemeral)
@@ -1821,7 +1805,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// A wrapped async delegate can answer a client-certificate challenge through its session-level
     /// callback. A synthetic challenge isolates forwarding from certificate and server configuration.
-    @available(iOS 15.0, *)
     func testAsyncTaskDelegateForwardsClientCertificateChallenge() throws {
         let caller = SessionLevelChallengeDelegate()
         let wrapper = PinningTaskDelegate(wrapping: caller)
@@ -1851,10 +1834,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// task methods hand back a task whose delegate the caller can still set, so the task must be
     /// rejected rather than allowed to run unpinned. Without the guard this request returns 200 with
     /// the pin check forced to fail.
-    @available(iOS 15.0, *)
     func testClassicTaskWithSessionLevelChallengeDelegateIsRejected() throws {
         try reinitializeServiceWithTargetHost()
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         let session = ApproovURLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
@@ -1876,7 +1858,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// The guard must not reject a delegate that only implements the task-level challenge callback:
     /// it cannot see a server-trust challenge, and rejecting it would break mutual TLS callers.
-    @available(iOS 15.0, *)
     func testClassicTaskWithTaskLevelOnlyChallengeDelegateStillRuns() throws {
         try reinitializeServiceWithTargetHost()
         let session = ApproovURLSession(configuration: .ephemeral)
@@ -1902,7 +1883,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// Callbacks the task delegate does not implement are delivered to the delegate the session
     /// was created with, as they are for URLSession.data(for:delegate:). Previously the per-call
     /// session replaced the session delegate entirely.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithDelegateFallsBackToTheSessionDelegate() async throws {
         let sessionDelegate = MetricsRecordingDelegate()
         let sessionMetrics = expectation(description: "session delegate received metrics")
@@ -1917,7 +1897,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// Callbacks the task delegate does implement are delivered to it rather than to the
     /// session delegate.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithDelegateDeliversCallbacksToTheTaskDelegate() async throws {
         let sessionDelegate = MetricsRecordingDelegate()
         let sessionMetrics = expectation(description: "session delegate received metrics")
@@ -1955,7 +1934,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// URLSession deletes a download's temporary file when the task's completion handler returns, so the async
     /// download methods must hand the caller a file it owns, as URLSession.download(for:) does. URLSession.shared
     /// is the control: if the control ever fails, the test is wrong rather than the library.
-    @available(iOS 15.0, *)
     func testAsyncDownloadMethodsHandTheFileToTheCaller() async throws {
         try reinitializeServiceWithTargetHost()
         let session = ApproovURLSession(configuration: .ephemeral)

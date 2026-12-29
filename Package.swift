@@ -4,28 +4,28 @@ import PackageDescription
 // The version main is at — must match the top CHANGELOG entry, in lock-step with the podspec
 // s.version and the runtime user-property string. Bump all three (and add the CHANGELOG entry)
 // in a PR; the "Release Current Main Branch" CI job (release.yml) then tags main at this version.
-let releaseTAG = "3.7.2"
+let releaseTAG = "4.0.0"
 // SDK package version (used for both iOS and watchOS)
-let sdkVersion: Version = "3.7.0"
+let sdkVersion: Version = "4.0.0"
 let useMiniSDK = ProcessInfo.processInfo.environment["APPROOV_USE_MINI_SDK"] == "1"
-let miniSDKPath = ProcessInfo.processInfo.environment["APPROOV_MINI_SDK_PATH"] ?? "../core-service-layers-testing/mini-sdk-3.7.0/ios"
+let miniSDKPath = ProcessInfo.processInfo.environment["APPROOV_MINI_SDK_PATH"] ?? "../core-service-layers-testing/mock-sdk/ios"
 
-let approovPackageName = useMiniSDK ? "mini-sdk-ios" : "approov-ios-sdk"
+let approovPackageName = useMiniSDK ? "mock-sdk-ios" : "approov-ios-sdk"
 let packagePlatforms: [SupportedPlatform] = useMiniSDK
     ? [
-        .iOS(.v12),
+        .iOS(.v15),
         .watchOS(.v9),
         .macOS(.v13),
     ]
     : [
-        .iOS(.v12),
+        .iOS(.v15),
         .watchOS(.v9),
     ]
 var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/apple/swift-http-structured-headers.git", from: "1.0.0"),
 ]
 if useMiniSDK {
-    packageDependencies.append(.package(name: "mini-sdk-ios", path: miniSDKPath))
+    packageDependencies.append(.package(name: "mock-sdk-ios", path: miniSDKPath))
 } else {
     packageDependencies.append(.package(url: "https://github.com/approov/approov-ios-sdk.git", exact: sdkVersion))
 }
@@ -48,8 +48,8 @@ if useMiniSDK {
             name: "ApproovURLSessionMiniSDKTests",
             dependencies: [
                 "ApproovURLSessionPackage",
-                .product(name: "Approov", package: "mini-sdk-ios"),
-                .product(name: "MiniSDKTestSupport", package: "mini-sdk-ios")
+                .product(name: "Approov", package: "mock-sdk-ios"),
+                .product(name: "MockSDKTestSupport", package: "mock-sdk-ios")
             ],
             path: "Tests/ApproovURLSessionMiniSDKTests"
         )

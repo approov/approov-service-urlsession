@@ -265,7 +265,7 @@ public class ApproovService {
             if !config.isEmpty {
                 // Must match the top CHANGELOG entry (in lock-step with Package.swift releaseTAG
                 // and the podspec s.version); bump all three in a PR before tagging a release.
-                Approov.setUserProperty("approov-service-urlsession/3.7.2")
+                Approov.setUserProperty("approov-service-urlsession/4.0.0")
             }
         }
     }
@@ -457,7 +457,7 @@ public class ApproovService {
     private static var useApproovStatusIfNoToken: Bool = false
 
     /**
-     * Sets a flag indicating if the Approov fetch status (e.g. "NO_NETWORK", "MITM_DETECTED")
+     * Sets a flag indicating if the Approov fetch status (e.g. "NO_NETWORK", "UNTRUSTED_NETWORK")
      * should be used as the token header value if the actual token fetch fails or returns an empty token.
      * This allows passing error condition information to the backend via the Approov-Token header,
      * which might otherwise be empty or missing.
@@ -808,7 +808,7 @@ public class ApproovService {
         switch status {
         case .success: return "SUCCESS"
         case .noNetwork: return "NO_NETWORK"
-        case .mitmDetected: return "MITM_DETECTED"
+        case .untrustedNetwork: return "UNTRUSTED_NETWORK"
         case .poorNetwork: return "POOR_NETWORK"
         case .noApproovService: return "NO_APPROOV_SERVICE"
         case .badURL: return "BAD_URL"

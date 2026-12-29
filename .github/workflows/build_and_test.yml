@@ -16,7 +16,7 @@ jobs:
       # Worker endpoints: consumed from GitHub organisation variables first.
       # If the org variable is not set the value is an empty string; the probe
       # step below falls back to the same hardcoded defaults that are baked into
-      # the mini-sdk (MiniAttesterConfig / Approov.m), keeping them in sync.
+      # the test SDK (MiniAttesterConfig / Approov.m), keeping them in sync.
       # Worker management (create / redeploy) logic is centralized in the
       # core-service-layers-testing script, but invoked here when needed.
       TESTING_REPLY_URL: ${{ vars.TESTING_REPLY_URL }}
@@ -24,9 +24,9 @@ jobs:
       # Required for the redeploy script invocation on failure
       CLOUDFLARE_API_TOKEN_WORKERS_DEV: ${{ secrets.CLOUDFLARE_API_TOKEN_WORKERS_DEV }}
       CLOUDFLARE_ACCOUNT_ID_WORKERS_DEV: ${{ secrets.CLOUDFLARE_ACCOUNT_ID_WORKERS_DEV }}
-      # iOS Mini-SDK configuration for Package.swift
+      # iOS test SDK configuration for Package.swift
       APPROOV_USE_MINI_SDK: "1"
-      APPROOV_MINI_SDK_PATH: "../core-service-layers-testing/mini-sdk-3.7.0/ios"
+      APPROOV_MINI_SDK_PATH: "../core-service-layers-testing/mock-sdk/ios"
 
     steps:
       # -----------------------------------------------------------------------
@@ -50,17 +50,17 @@ jobs:
         with:
           repository: approov/core-service-layers-testing
           # this branch carries the test harness for this release line
-          ref: spec/okhttp-release-3.7.0
+          ref: release/4.0.x
           token: ${{ secrets.CORE_SERVICE_LAYERS_TESTING_PAT }}
           path: core-service-layers-testing
 
       # -----------------------------------------------------------------------
       # 3. Verify worker endpoints (with auto-redeploy)
       #
-      #    URLs are resolved with the following precedence (mirrors the mini-sdk
+      #    URLs are resolved with the following precedence (mirrors the test SDK
       #    fallback logic in MiniAttesterConfig / Approov.m):
       #      1. GitHub org variable  (TESTING_REPLY_URL / _UNPROTECTED)
-      #      2. Mini-SDK hardcoded defaults (the echo workers)
+      #      2. Test SDK hardcoded defaults (the echo workers)
       #
       #    If the workers are unavailable, this step invokes the management
       #    script in core-service-layers-testing to redeploy them.
@@ -122,7 +122,7 @@ jobs:
       # -----------------------------------------------------------------------
       # 5. Build and run tests
       #    Swift is invoked from inside the checked-out service directory.
-      #    The mini-sdk is already available via the sibling path wired into
+      #    The test SDK is already available via the sibling path wired into
       #    Package.swift — no extra configuration needed here.
       # -----------------------------------------------------------------------
       - name: Build and Test (SwiftPM)

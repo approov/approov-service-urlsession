@@ -17,7 +17,7 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// The layer holds a task while it protects the task's request. A resume the app makes in that time,
 /// such as a second call to resume(), must not send the request as the app wrote it.
@@ -27,8 +27,8 @@ final class TaskObserver372Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: testAccountID, comment: nil)
@@ -36,7 +36,7 @@ final class TaskObserver372Tests: XCTestCase {
 
     override func tearDown() {
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -86,7 +86,7 @@ final class TaskObserver372Tests: XCTestCase {
     }
 
     func testASecondResumeOfARejectedRequestDoesNotSendIt() throws {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\", \"token\": \"\"}}")
         let result = try sendResumingTwice()
         XCTAssertNil(result.body, "the rejected request was sent")
@@ -96,7 +96,7 @@ final class TaskObserver372Tests: XCTestCase {
     /// A rejection that completes while a second resume is between running and its hold leaves the task
     /// failed: the held resume does not start it, and the completion handler gets the error.
     func testASecondResumeAsARejectedRequestFailsDoesNotSendIt() throws {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\", \"token\": \"\"}}")
         let holding = HoldingMutator()
         ApproovService.setServiceMutator(holding)
@@ -132,7 +132,7 @@ final class TaskObserver372Tests: XCTestCase {
 
     /// URLSession runs a completion handler on the session's delegate queue, and so does a task the layer fails.
     func testARejectedRequestCompletesOnTheDelegateQueue() throws {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\", \"token\": \"\"}}")
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1

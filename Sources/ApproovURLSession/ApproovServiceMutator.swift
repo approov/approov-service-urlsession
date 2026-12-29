@@ -107,7 +107,7 @@ public extension ApproovServiceMutator {
                                               rejectionReasons: approovResults.rejectionReasons)
         case .noNetwork,
              .poorNetwork,
-             .mitmDetected:
+             .untrustedNetwork:
             throw ApproovError.networkingError(message: "precheck network error: " + ApproovService.statusName(status))
         case .success,
              .unknownKey:
@@ -124,7 +124,7 @@ public extension ApproovServiceMutator {
             return
         case .noNetwork,
              .poorNetwork,
-             .mitmDetected:
+             .untrustedNetwork:
             throw ApproovError.networkingError(message: "fetchToken network error: " + ApproovService.statusName(status))
         default:
             throw ApproovError.permanentError(message: "fetchToken: " + ApproovService.statusName(status))
@@ -142,7 +142,7 @@ public extension ApproovServiceMutator {
                                               rejectionReasons: approovResults.rejectionReasons)
         case .noNetwork,
              .poorNetwork,
-             .mitmDetected:
+             .untrustedNetwork:
             throw ApproovError.networkingError(message: "fetchSecureString \(operation) for \(key): " +
                                                ApproovService.statusName(status))
         case .success,
@@ -163,7 +163,7 @@ public extension ApproovServiceMutator {
                                               rejectionReasons: approovResults.rejectionReasons)
         case .noNetwork,
              .poorNetwork,
-             .mitmDetected:
+             .untrustedNetwork:
             throw ApproovError.networkingError(message: "fetchCustomJWT network error: " + ApproovService.statusName(status))
         case .success:
             return
@@ -202,7 +202,7 @@ public extension ApproovServiceMutator {
             return false
         case .noNetwork,
              .poorNetwork,
-             .mitmDetected:
+             .untrustedNetwork:
             // a network failure proceeds if the status is to be sent in the token header instead
             if ApproovService.getUseApproovStatusIfNoToken() {
                 return true

@@ -18,7 +18,7 @@ import XCTest
 import Foundation
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// A status that leaves the layer, in the token header or in an error, is the SDK's token fetch
 /// status name as the Android SDK spells it, never the iOS SDK's prose.
@@ -29,8 +29,8 @@ final class StatusNames370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -38,19 +38,19 @@ final class StatusNames370Tests: XCTestCase {
 
     override func tearDown() {
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
 
     private func nextTokenFetch(_ status: String) {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"\(status)\"}}")
     }
 
     func testEveryStatusHasItsName() {
         let expected: [(ApproovTokenFetchStatus, String)] = [
-            (.success, "SUCCESS"), (.noNetwork, "NO_NETWORK"), (.mitmDetected, "MITM_DETECTED"),
+            (.success, "SUCCESS"), (.noNetwork, "NO_NETWORK"), (.untrustedNetwork, "UNTRUSTED_NETWORK"),
             (.poorNetwork, "POOR_NETWORK"), (.noApproovService, "NO_APPROOV_SERVICE"), (.badURL, "BAD_URL"),
             (.unknownURL, "UNKNOWN_URL"), (.unprotectedURL, "UNPROTECTED_URL"),
             (.notInitialized, "NOT_INITIALIZED"), (.rejected, "REJECTED"), (.disabled, "DISABLED"),

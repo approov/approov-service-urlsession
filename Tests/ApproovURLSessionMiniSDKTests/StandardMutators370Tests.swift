@@ -17,7 +17,7 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// The two standard decision sets. CLOSE_FAILURE, the default, keeps the 3.5.x token decisions except
 /// that NO_APPROOV_SERVICE proceeds with an empty token header, and with the status flag the network
@@ -30,8 +30,8 @@ final class StandardMutators370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -39,19 +39,19 @@ final class StandardMutators370Tests: XCTestCase {
 
     override func tearDown() {
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
 
     private func send(tokenStatus: String) -> ApproovUpdateResponse {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"\(tokenStatus)\", \"token\": \"\"}}")
         return ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
     }
 
     private func send(_ request: URLRequest, tokenStatus: String, traceID: String) -> ApproovUpdateResponse {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"\(tokenStatus)\", \"token\": \"\", \"traceID\": \"\(traceID)\"}}")
         return ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
     }
@@ -110,7 +110,7 @@ final class StandardMutators370Tests: XCTestCase {
 
     func testAlwaysProceedNeverAborts() {
         ApproovService.setServiceMutator(.ALWAYS_PROCEED)
-        for status in ["REJECTED", "NO_NETWORK", "MITM_DETECTED", "INTERNAL_ERROR"] {
+        for status in ["REJECTED", "NO_NETWORK", "UNTRUSTED_NETWORK", "INTERNAL_ERROR"] {
             let response = send(tokenStatus: status)
             XCTAssertEqual(response.decision, .ShouldProceed, status)
             XCTAssertEqual(tokenHeader(response), "", status)
@@ -171,7 +171,7 @@ final class StandardMutators370Tests: XCTestCase {
         for mutator in [ApproovCloseFailureMutator.DEFAULT, ApproovAlwaysProceedMutator.ALWAYS_PROCEED] as [ApproovServiceMutator] {
             ApproovService.setServiceMutator(mutator)
             for status in ["REJECTED", "NO_NETWORK", "INTERNAL_ERROR"] {
-                MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+                MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
                     "{\"operation\": \"fetchSecureString\", \"response\": {\"status\": \"\(status)\"}}")
                 let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
                 XCTAssertEqual(response.decision, .ShouldProceed, "\(mutator) \(status): \(String(describing: response.error))")

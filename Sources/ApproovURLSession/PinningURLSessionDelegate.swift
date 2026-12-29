@@ -356,7 +356,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  Tells the delegate that a delayed URL session task will now begin loading
      *  https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/2873415-urlsession
      */
-    @available(iOS 11.0, *)
     func urlSession(_ session: URLSession, task: URLSessionTask, willBeginDelayedRequest request: URLRequest, completionHandler: @escaping (URLSession.DelayedRequestDisposition, URLRequest?) -> Void) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate,
            delegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:willBeginDelayedRequest:completionHandler:))) {
@@ -380,7 +379,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  Tells the delegate that the task is waiting until suitable connectivity is available before beginning the network load
      *  https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/2908819-urlsession
      */
-    @available(iOS 11.0, *)
     func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
             delegate.urlSession?(session, taskIsWaitingForConnectivity: task)
@@ -560,41 +558,17 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *@return certificate data with the appropriate SPKI header, or nil if there was a problem
      */
     private func publicKeyInfoOfCertificate(certificate: SecCertificate) -> Data? {
-        var publicKey:SecKey?
-        if #available(iOS 12.0, *) {
-            publicKey = SecCertificateCopyKey(certificate)
-        } else {
-            // fallback on earlier versions
-            // from TrustKit https://github.com/datatheorem/TrustKit/blob/master/TrustKit/Pinning/TSKSPKIHashCache.m lines
-            // 221-234:
-            // Create an X509 trust using the certificate
-            let secPolicy = SecPolicyCreateBasicX509()
-            var secTrust:SecTrust?
-            if SecTrustCreateWithCertificates(certificate, secPolicy, &secTrust) != errSecSuccess {
-                return nil
-            }
-            
-            // check the validity of the certificate
-            var secTrustResultType = SecTrustResultType.invalid
-            if SecTrustEvaluate(secTrust!, &secTrustResultType) != errSecSuccess {
-                return nil
-            }
-            
-            // get a public key reference for the certificate from the trust
-            publicKey = SecTrustCopyPublicKey(secTrust!)
-            
-        }
-        if publicKey == nil {
+        guard let publicKey = SecCertificateCopyKey(certificate) else {
             return nil
         }
         
         // get the SPKI header depending on the public key's type and size
-        guard var spkiData = publicKeyInfoHeaderForKey(publicKey: publicKey!) else {
+        guard var spkiData = publicKeyInfoHeaderForKey(publicKey: publicKey) else {
             return nil
         }
         
         // combine the public key header and the public key data to form the public key info
-        guard let publicKeyData = SecKeyCopyExternalRepresentation(publicKey!, nil) else {
+        guard let publicKeyData = SecKeyCopyExternalRepresentation(publicKey, nil) else {
             return nil
         }
         spkiData.append(publicKeyData as Data)
@@ -631,18 +605,8 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         }
         
         // check the validity of the server cert
-        if #available(iOS 12.0, *) {
-            if (!SecTrustEvaluateWithError(serverTrust, nil)) {
-                throw ApproovError.pinningError(message: "Error during Certificate Trust Evaluation for host \(challenge.protectionSpace.host)")
-            }
-        }
-        else {
-            var trustType = SecTrustResultType.invalid
-            if (SecTrustEvaluate(serverTrust, &trustType) != errSecSuccess) {
-                throw ApproovError.pinningError(message: "Error during Certificate Trust Evaluation for host \(challenge.protectionSpace.host)")
-            } else if (trustType != SecTrustResultType.proceed) && (trustType != SecTrustResultType.unspecified) {
-                throw ApproovError.pinningError(message: "Error: Certificate Trust Evaluation failure for host \(challenge.protectionSpace.host)")
-            }
+        if !SecTrustEvaluateWithError(serverTrust, nil) {
+            throw ApproovError.pinningError(message: "Error during Certificate Trust Evaluation for host \(challenge.protectionSpace.host)")
         }
         
         // get the dynamic pins from Approov; once initialized the SDK always has them, so pins that
@@ -677,17 +641,10 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         }
 
         // iterate over the certificate chain
-        let certCountInChain = SecTrustGetCertificateCount(serverTrust);
-        var indexCurrentCert = 0;
-        while (indexCurrentCert < certCountInChain) {
-            // get the current certificate from the chain - not that this function is deprecated at iOS 15 but the
-            // replacement is not available until iOS 15 and has a significantly different interface so we cannot
-            // update this yet
-            guard let serverCert = SecTrustGetCertificateAtIndex(serverTrust, indexCurrentCert) else {
-                throw ApproovError.pinningError(message:
-                    "Error getting certificate at index \(indexCurrentCert) from chain for host \(challenge.protectionSpace.host)")
-            }
-            
+        guard let certificates = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate] else {
+            throw ApproovError.pinningError(message: "Error getting the certificate chain for host \(host)")
+        }
+        for serverCert in certificates {
             // get the subject public key info from the certificate
             if let publicKeyInfo = publicKeyInfoOfCertificate(certificate: serverCert) {
                 // compute the SHA-256 hash of the public key info and base64 encode to create the pin value
@@ -705,9 +662,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             else {
                 ApproovService.log(.info, "ApproovService: skipping unsupported certificate type")
             }
-            
-            // move to the next certificate in the chain
-            indexCurrentCert += 1
         }
         
         // we return nil if no match in current set of pins from Approov SDK and certificate chain seen during the TLS handshake
@@ -721,7 +675,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  Tells the delegate that the WebSocket task successfully negotiated the handshake with the endpoint
      *  https://developer.apple.com/documentation/foundation/urlsessionwebsocketdelegate/3197570-urlsession
      */
-    @available(iOS 13.0, macOS 10.15, watchOS 6.0, *)
     @objc(URLSession:webSocketTask:didOpenWithProtocol:)
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         if let delegate = optionalURLDelegate as? URLSessionWebSocketDelegate {
@@ -733,7 +686,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  Tells the delegate that the WebSocket task received a close frame from the server endpoint
      *  https://developer.apple.com/documentation/foundation/urlsessionwebsocketdelegate/3197569-urlsession
      */
-    @available(iOS 13.0, macOS 10.15, watchOS 6.0, *)
     @objc(URLSession:webSocketTask:didCloseWithCode:reason:)
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {

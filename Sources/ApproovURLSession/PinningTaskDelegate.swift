@@ -28,7 +28,6 @@ import Foundation
 /// PinningURLSessionDelegate, which applies pinning and passes only the challenges pinning does not decide
 /// on to the caller's delegate. The redirect callback goes through it as well, so a redirect is protected
 /// afresh for its target, as it is for a session delegate.
-@available(iOS 15.0, *)
 final class PinningTaskDelegate: NSObject, URLSessionTaskDelegate {
     private static let challengeSelectors: Set<Selector> = [
         #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:)),

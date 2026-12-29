@@ -18,7 +18,7 @@ import XCTest
 import Foundation
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// A signature that cannot be produced is left out, and the line saying so is written once per process
 /// at a higher level, then at debug level.
@@ -30,7 +30,7 @@ final class MissingSignatureLogging371Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.debug)
         try ApproovService.initialize(config: testAccountID, comment: nil)
@@ -44,7 +44,7 @@ final class MissingSignatureLogging371Tests: XCTestCase {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }

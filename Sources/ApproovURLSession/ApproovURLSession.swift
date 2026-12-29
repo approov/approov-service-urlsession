@@ -270,7 +270,6 @@ public class ApproovURLSession: URLSession {
      *  Returns a publisher that wraps a URL session data task for a given URL request.
      *  https://developer.apple.com/documentation/foundation/urlsession
      */
-    @available(iOS 13.0, *)
     public func dataTaskPublisherWithApproov(for request: URLRequest) -> (URLSession.DataTaskPublisher , Error?) {
         // in this case we must perform the Approov update in the context of the caller - which may mean that the calling
         // thread experience some delay to the potential network request to Approov
@@ -294,7 +293,6 @@ public class ApproovURLSession: URLSession {
      *  Returns a publisher that wraps a URL session data task for a given URL request. Previous naming of the method.
      *  https://developer.apple.com/documentation/foundation/urlsession
      */
-    @available(iOS 13.0, *)
     public func dataTaskPublisherApproov(for request: URLRequest) -> (URLSession.DataTaskPublisher, Error?) {
         return dataTaskPublisherWithApproov(for: request)
     }
@@ -357,7 +355,6 @@ public class ApproovURLSession: URLSession {
      *  Creates a WebSocket task for the provided URL
      *  https://developer.apple.com/documentation/foundation/urlsession/3181171-websockettask
      */
-    @available(iOS 13.0, *)
     public override func webSocketTask(with: URL) -> URLSessionWebSocketTask {
         return webSocketTask(with: URLRequest(url: with))
     }
@@ -366,7 +363,6 @@ public class ApproovURLSession: URLSession {
      *  Creates a WebSocket task for the provided URL request
      *  https://developer.apple.com/documentation/foundation/urlsession/3235750-websockettask
      */
-    @available(iOS 13.0, *)
     public override func webSocketTask(with: URLRequest) -> URLSessionWebSocketTask {
         let task = self.pinnedURLSession.webSocketTask(with: with)
         observe(task, guardOnly: true)
@@ -377,7 +373,6 @@ public class ApproovURLSession: URLSession {
      *  Creates a WebSocket task given a URL and an array of protocols
      *  https://developer.apple.com/documentation/foundation/urlsession/3181172-websockettask
      */
-    @available(iOS 13.0, *)
     public override func webSocketTask(with: URL, protocols: [String]) -> URLSessionWebSocketTask {
         let task = self.pinnedURLSession.webSocketTask(with: with, protocols: protocols)
         observe(task, guardOnly: true)
@@ -391,7 +386,6 @@ public class ApproovURLSession: URLSession {
      * implement are delivered to the session delegate, and the task releases the delegate when it completes.
      * Authentication challenges are still subject to Approov pinning, see PinningTaskDelegate.
      */
-    @available(iOS 15.0, *)
     private func performWithApproov<Value>(
         delegate: URLSessionTaskDelegate?,
         makeTask: (URLSession, @escaping @Sendable (Value?, URLResponse?, Error?) -> Void) -> URLSessionTask
@@ -424,7 +418,6 @@ public class ApproovURLSession: URLSession {
      * fully initialize the base URLSession class instance. If a delegate is provided then it receives the callbacks for this task that it implements,
      * and the delegate supplied during the construction of the URLSession receives the rest.
      */
-    @available(iOS 15.0, *)
     public func dataWithApproov(for request: URLRequest, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse) {
         return try await performWithApproov(delegate: delegate) { session, completionHandler in
             session.dataTask(with: request, completionHandler: completionHandler)
@@ -437,7 +430,6 @@ public class ApproovURLSession: URLSession {
      * fully initialize the base URLSession class instance. If a delegate is provided then it receives the callbacks for this task that it implements,
      * and the delegate supplied during the construction of the URLSession receives the rest.
      */
-    @available(iOS 15.0, *)
     public func dataWithApproov(from url: URL, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse) {
         return try await performWithApproov(delegate: delegate) { session, completionHandler in
             session.dataTask(with: url, completionHandler: completionHandler)
@@ -450,7 +442,6 @@ public class ApproovURLSession: URLSession {
      * fully initialize the base URLSession class instance. If a delegate is provided then it receives the callbacks for this task that it implements,
      * and the delegate supplied during the construction of the URLSession receives the rest.
      */
-    @available(iOS 15.0, *)
     public func uploadWithApproov(for request: URLRequest, fromFile fileURL: URL, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse) {
         return try await performWithApproov(delegate: delegate) { session, completionHandler in
             session.uploadTask(with: request, fromFile: fileURL, completionHandler: completionHandler)
@@ -463,7 +454,6 @@ public class ApproovURLSession: URLSession {
      * fully initialize the base URLSession class instance. If a delegate is provided then it receives the callbacks for this task that it implements,
      * and the delegate supplied during the construction of the URLSession receives the rest.
      */
-    @available(iOS 15.0, *)
     public func uploadWithApproov(for request: URLRequest, from bodyData: Data, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse) {
         return try await performWithApproov(delegate: delegate) { session, completionHandler in
             session.uploadTask(with: request, from: bodyData, completionHandler: completionHandler)
@@ -476,7 +466,6 @@ public class ApproovURLSession: URLSession {
      * fully initialize the base URLSession class instance. If a delegate is provided then it receives the callbacks for this task that it implements,
      * and the delegate supplied during the construction of the URLSession receives the rest.
      */
-    @available(iOS 15.0, *)
     public func downloadWithApproov(for request: URLRequest, delegate: URLSessionTaskDelegate? = nil) async throws -> (URL, URLResponse) {
         return try await performWithApproov(delegate: delegate) { session, completionHandler in
             session.downloadTask(with: request, completionHandler: ApproovURLSession.keepingDownloadedFile(completionHandler))
@@ -489,7 +478,6 @@ public class ApproovURLSession: URLSession {
      * fully initialize the base URLSession class instance. If a delegate is provided then it receives the callbacks for this task that it implements,
      * and the delegate supplied during the construction of the URLSession receives the rest.
      */
-    @available(iOS 15.0, *)
     public func downloadWithApproov(from url: URL, delegate: URLSessionTaskDelegate? = nil) async throws -> (URL, URLResponse) {
         return try await performWithApproov(delegate: delegate) { session, completionHandler in
             session.downloadTask(with: url, completionHandler: ApproovURLSession.keepingDownloadedFile(completionHandler))

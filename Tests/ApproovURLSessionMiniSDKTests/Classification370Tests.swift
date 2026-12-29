@@ -18,7 +18,7 @@ import XCTest
 import Foundation
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// How a request is classified from its token fetch and the pin set, and what it then carries. A
 /// failure for a host that is not listed goes out untouched under the standard mutators. Secure
@@ -34,8 +34,8 @@ final class Classification370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.warning)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -49,13 +49,13 @@ final class Classification370Tests: XCTestCase {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
         ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
 
     private func nextToken(_ status: String) {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"\(status)\", \"token\": \"\"}}")
     }
 
@@ -64,7 +64,7 @@ final class Classification370Tests: XCTestCase {
     }
 
     private func update(_ request: URLRequest) -> ApproovUpdateResponse {
-        MiniSDKAttesterProxyController.clearCallLog()
+        MockSDKAttesterProxyController.clearCallLog()
         return ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
     }
 
@@ -75,7 +75,7 @@ final class Classification370Tests: XCTestCase {
     }
 
     private func secureStringFetches() -> [String] {
-        return MiniSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchSecureStringAndWait:") }
+        return MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchSecureStringAndWait:") }
     }
 
     private func warned(_ text: String) -> Bool {
@@ -112,7 +112,7 @@ final class Classification370Tests: XCTestCase {
     }
 
     func testEveryHostIsUnlistedWhileThePinsCannotBeRead() throws {
-        MiniSDKAttesterProxyController.setPinsUnavailable(true)
+        MockSDKAttesterProxyController.setPinsUnavailable(true)
         nextToken("NO_NETWORK")
         let response = update(try request(base + "/a"))
         XCTAssertEqual(response.decision, .ShouldProceed)
@@ -174,7 +174,7 @@ final class Classification370Tests: XCTestCase {
         let recorder = Recorder()
         recorder.onChanges = { recorded = $0 }
         ApproovService.setServiceMutator(recorder)
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchSecureString\", \"response\": {\"status\": \"REJECTED\"}}")
         let response = update(try request(base + "/a", header: "Authorization", value: "Bearer some-key"))
         XCTAssertEqual(response.decision, .ShouldProceed)
@@ -230,7 +230,7 @@ final class Classification370Tests: XCTestCase {
     }
 
     func testATokenAHeaderCannotCarryIsAnSDKProblem() throws {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"SUCCESS\", \"token\": \"bad\\r\\ntoken\"}}")
         let response = update(try request(base + "/a"))
         XCTAssertEqual(response.decision, .ShouldFail)
