@@ -1331,9 +1331,9 @@ public class ApproovService {
         // the secure strings come after the headers above, so one can replace a header of the same name
         if carriesSecureStrings {
             let checkCancelled = { try checkCancellation(isCancelled, host: hostname) }
-            try substituteHeaders(&updated, headers: allHeaders, mutator: mutator, changes: changes, checkCancelled: checkCancelled)
+            try substituteHeaders(&updated, headers: allHeaders, changes: changes, checkCancelled: checkCancelled)
             if substitutesQuery {
-                try substituteQueryParams(&updated, mutator: mutator, changes: changes, checkCancelled: checkCancelled)
+                try substituteQueryParams(&updated, changes: changes, checkCancelled: checkCancelled)
             }
         } else {
             logPlaceholdersLeft(in: request, url: url, headers: allHeaders, level: .debug, reason: statusName(status),
@@ -1403,44 +1403,60 @@ public class ApproovService {
     }
 
     /**
-     * Substitutes the secure strings named by the substitution headers of a request on a protected
-     * channel. A SUCCESS the mutator accepts replaces the placeholder if a header can carry the value,
-     * otherwise the placeholder stays with a warning; a SUCCESS the mutator declines leaves it; UNKNOWN_KEY
-     * leaves the value as the app wrote it, as in 3.5.x, since it is not a secure string key; any other
-     * status replaces it with the status name after the prefix.
+     * Tells if a value can be the key of a secure string: 1 to 64 letters, digits and the characters
+     * ".", "_", "~" and "-", all in ASCII. No other value is looked up, such as a token of the app.
+     *
+     * @param value is the value of a header after its prefix, or the decoded value of a query parameter
+     * @return true if the value can be a key
+     */
+    static func isSecureStringKey(_ value: String) -> Bool {
+        let bytes = value.utf8
+        return (1...64).contains(bytes.count) && bytes.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"),
+                 UInt8(ascii: "."), UInt8(ascii: "_"), UInt8(ascii: "~"), UInt8(ascii: "-"):
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    // looks up the secure string for a placeholder, and gives it only if the status is SUCCESS
+    private static func lookUp(key: String, for field: String, checkCancelled: () throws -> Void) throws -> String? {
+        let result = Approov.fetchSecureStringAndWait(key, nil)
+        recordLastARC(result)
+        log(.debug, "ApproovService: \(field) substitution: \(statusName(result.status)), ARC: \(result.arc)")
+        try checkCancelled()
+        return result.status == .success ? result.secureString : nil
+    }
+
+    /**
+     * Substitutes the secure strings named by the substitution headers of a request. Only a lookup that
+     * returns SUCCESS changes a header, and only if a header can carry the value.
      */
     private static func substituteHeaders(_ request: inout URLRequest, headers: [String: String],
-                                          mutator: ApproovServiceMutator,
                                           changes: ApproovRequestMutations,
                                           checkCancelled: () throws -> Void) throws {
         var substituted: [String] = []
         for (header, prefix) in getSubstitutionHeaders() {
-            guard let value = headerValue(header, in: headers), value.hasPrefix(prefix), value.count > prefix.count else {
+            guard let value = headerValue(header, in: headers), value.hasPrefix(prefix) else {
                 continue
             }
             let key = String(value.dropFirst(prefix.count))
-            let result = Approov.fetchSecureStringAndWait(key, nil)
-            recordLastARC(result)
-            log(.debug, "ApproovService: header substitution: \(header), \(statusName(result.status)), ARC: \(result.arc)")
-            try checkCancelled()
-            let accepted = try ApproovRequestPathError.callHook("handleInterceptorHeaderSubstitutionResult") {
-                try mutator.handleInterceptorHeaderSubstitutionResult(result, header: header)
+            guard isSecureStringKey(key) else {
+                log(.debug, "ApproovService: secure string header \(header) not substituted: the value cannot be a secure string key")
+                continue
             }
-            if result.status == .success {
-                guard accepted, let secret = result.secureString else {
-                    continue
-                }
-                if isHeaderCarriable(secret) {
-                    request.setValue(prefix + secret, forHTTPHeaderField: header)
-                    substituted.append(header)
-                } else {
-                    log(.warning, "ApproovService: secure string header \(header) not substituted: the value cannot be carried in a header")
-                }
-            } else if result.status == .unknownKey {
-                // not a secure string key, so the value is the app's own and is left as it is
-            } else {
-                request.setValue(prefix + statusName(result.status), forHTTPHeaderField: header)
+            guard let secret = try lookUp(key: key, for: "header \(header)", checkCancelled: checkCancelled) else {
+                continue
             }
+            guard isHeaderCarriable(secret) else {
+                log(.warning, "ApproovService: secure string header \(header) not substituted: the value cannot be carried in a header")
+                continue
+            }
+            request.setValue(prefix + secret, forHTTPHeaderField: header)
+            substituted.append(header)
         }
         if !substituted.isEmpty {
             changes.setSubstitutionHeaderKeys(substituted)
@@ -1448,7 +1464,7 @@ public class ApproovService {
     }
 
     // an occurrence of a query parameter: its name and the range of its value in the URL string, both
-    // as they are written in the URL
+    // as they are written in the URL. The range is empty if the parameter has no "=".
     struct QueryOccurrence {
         let name: String
         let value: Range<String.Index>
@@ -1469,10 +1485,9 @@ public class ApproovService {
         var fieldStart = urlString.index(after: queryStart)
         while fieldStart <= queryEnd {
             let fieldEnd = urlString[fieldStart..<queryEnd].firstIndex(of: "&") ?? queryEnd
-            if let equals = urlString[fieldStart..<fieldEnd].firstIndex(of: "=") {
-                let name = String(urlString[fieldStart..<equals])
-                occurrences.append(QueryOccurrence(name: name, value: urlString.index(after: equals)..<fieldEnd))
-            }
+            let equals = urlString[fieldStart..<fieldEnd].firstIndex(of: "=")
+            occurrences.append(QueryOccurrence(name: String(urlString[fieldStart..<(equals ?? fieldEnd)]),
+                                               value: (equals.map { urlString.index(after: $0) } ?? fieldEnd)..<fieldEnd))
             if fieldEnd == queryEnd {
                 break
             }
@@ -1492,67 +1507,44 @@ public class ApproovService {
     }
 
     /**
-     * Substitutes the secure strings named by every occurrence of each substitution query parameter of a
-     * request on a protected channel, each with its own outcome as for headers. A value is used only if
-     * the URL carries it unchanged: the candidate URL must parse and give the value back, as written or
-     * percent-decoded, in the same place. The key is matched as a literal string, and nothing else in
-     * the URL is changed.
+     * Substitutes the secure strings named by the substitution query parameters of a request. Only the
+     * first occurrence of a name counts, whatever its value. A value is used only if the URL carries it
+     * unchanged: the candidate URL must parse and give the value back, as written or percent-decoded, in
+     * the same place. The name is matched as a literal string, and nothing else in the URL is changed.
      */
-    private static func substituteQueryParams(_ request: inout URLRequest, mutator: ApproovServiceMutator,
-                                              changes: ApproovRequestMutations,
+    private static func substituteQueryParams(_ request: inout URLRequest, changes: ApproovRequestMutations,
                                               checkCancelled: () throws -> Void) throws {
         guard let original = request.url?.absoluteString else {
             return
         }
-        let keys = getSubstitutionQueryParams()
+        var remaining = getSubstitutionQueryParams()
         var urlString = original
         var substituted: [String] = []
-        var index = 0
-        while true {
+        // a value is only used if the number of occurrences stays the same, so the positions stay valid
+        for position in queryOccurrences(in: original).indices {
             let occurrences = queryOccurrences(in: urlString)
-            guard index < occurrences.count else {
-                break
-            }
-            let occurrence = occurrences[index]
-            index += 1
-            guard keys.contains(occurrence.name) else {
+            let occurrence = occurrences[position]
+            guard remaining.remove(occurrence.name) != nil else {
                 continue
             }
             let written = String(urlString[occurrence.value])
-            guard !written.isEmpty else {
+            guard let key = written.removingPercentEncoding, isSecureStringKey(key) else {
+                log(.debug, "ApproovService: secure string query parameter \(occurrence.name) not substituted: the value cannot be a secure string key")
                 continue
             }
-            let result = Approov.fetchSecureStringAndWait(written.removingPercentEncoding ?? written, nil)
-            recordLastARC(result)
-            log(.debug, "ApproovService: query parameter substitution: \(occurrence.name), \(statusName(result.status)), ARC: \(result.arc)")
-            try checkCancelled()
-            let accepted = try ApproovRequestPathError.callHook("handleInterceptorQueryParamSubstitutionResult") {
-                try mutator.handleInterceptorQueryParamSubstitutionResult(result, queryKey: occurrence.name)
-            }
-            let replacement: String
-            if result.status == .success {
-                guard accepted, let secret = result.secureString else {
-                    continue
-                }
-                replacement = secret
-            } else if result.status == .unknownKey {
-                // not a secure string key, so the value is the app's own and is left as it is
+            guard let secret = try lookUp(key: key, for: "query parameter \(occurrence.name)", checkCancelled: checkCancelled) else {
                 continue
-            } else {
-                replacement = statusName(result.status)
             }
             var candidate = urlString
-            candidate.replaceSubrange(occurrence.value, with: replacement)
+            candidate.replaceSubrange(occurrence.value, with: secret)
             guard let carried = URL(string: candidate)?.absoluteString,
-                  readBack(of: occurrence.name, at: index - 1, count: occurrences.count, in: carried)
-                    .map({ $0 == replacement || $0.removingPercentEncoding == replacement }) == true else {
+                  let found = readBack(of: occurrence.name, at: position, count: occurrences.count, in: carried),
+                  found == secret || found.removingPercentEncoding == secret else {
                 log(.warning, "ApproovService: secure string query parameter \(occurrence.name) not substituted: the value cannot be carried in the URL")
                 continue
             }
             urlString = carried
-            if result.status == .success {
-                substituted.append(occurrence.name)
-            }
+            substituted.append(occurrence.name)
         }
         if urlString != original, let url = URL(string: urlString) {
             request.url = url

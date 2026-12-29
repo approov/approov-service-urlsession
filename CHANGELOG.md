@@ -13,6 +13,9 @@ Entries marked **Breaking** need a change in your app or your backend.
 - **Breaking:** The token fetch status `.mitmDetected` is now `.untrustedNetwork`, with the name `UNTRUSTED_NETWORK`.
 - **Breaking:** No token fetch status fails a request by default. After a failed token fetch, a request to one of your API domains goes out without a token header, and with the status and trace headers.
 - **Breaking:** The package never sends an empty token header. A token header that your app set stays when there is no token.
+- **Breaking:** Only the status `SUCCESS` changes a secure string placeholder. For any other status the value stays as your app wrote it. The package no longer writes a status name in its place.
+- **Breaking:** The package looks up a value as a secure string only if it has 1 to 64 characters from `A-Z a-z 0-9 . _ ~ -`. For a query parameter, this applies to the percent-decoded value.
+- **Breaking:** Only the first occurrence of a query parameter can be a placeholder. The package never looks up or changes the others.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
 - A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
 

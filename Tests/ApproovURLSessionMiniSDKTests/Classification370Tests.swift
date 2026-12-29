@@ -21,10 +21,9 @@ import Approov
 import MockSDKTestSupport
 
 /// How a request is classified from its token fetch and the pin set, and what it then carries. A
-/// failure for a host that is not listed goes out untouched under the standard mutators. Secure
-/// strings go only to a protected channel (SUCCESS or UNPROTECTED_URL, over https); a failed fetch
-/// writes its status into the placeholder; a value the stack cannot carry keeps the placeholder with a
-/// warning; every query occurrence is looked up on its own and nothing else in the URL changes.
+/// failure for a host that is not listed goes out untouched. Secure strings go only to a protected
+/// channel (SUCCESS or UNPROTECTED_URL, over https), and a value that cannot be carried keeps the
+/// placeholder with a warning.
 final class Classification370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
     private var base: String!
@@ -147,27 +146,6 @@ final class Classification370Tests: XCTestCase {
 
     // MARK: secure string outcomes
 
-    func testAFailedFetchWritesItsStatusAfterThePrefix() throws {
-        ApproovService.addSubstitutionHeader(header: "Authorization", prefix: "Bearer ")
-        var recorded: [String] = ["unset"]
-        final class Recorder: ApproovServiceMutator {
-            var onChanges: (([String]) -> Void)?
-            func handleInterceptorProcessedRequest(_ request: URLRequest, changes: ApproovRequestMutations) throws -> URLRequest {
-                onChanges?(changes.getSubstitutionHeaderKeys())
-                return request
-            }
-        }
-        let recorder = Recorder()
-        recorder.onChanges = { recorded = $0 }
-        ApproovService.setServiceMutator(recorder)
-        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
-            "{\"operation\": \"fetchSecureString\", \"response\": {\"status\": \"REJECTED\"}}")
-        let response = update(try request(base + "/a", header: "Authorization", value: "Bearer some-key"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
-        XCTAssertEqual(response.request.value(forHTTPHeaderField: "Authorization"), "Bearer REJECTED")
-        XCTAssertEqual(recorded, [], "a written status is not a substitution")
-    }
-
     func testAValueThatIsNotAKeyIsLeftUntouched() throws {
         // an app that sends its own user token on a header it also uses for a secure string, as in 3.5.x
         ApproovService.addSubstitutionHeader(header: "Authorization", prefix: "Bearer ")
@@ -187,14 +165,6 @@ final class Classification370Tests: XCTestCase {
         XCTAssertEqual(response.request.value(forHTTPHeaderField: "Api-Key"), "own-key")
         XCTAssertTrue(warned("Api-Key"), "no warning: \(warnings)")
         XCTAssertFalse(warnings.contains { $0.contains("break") }, "the value was logged")
-    }
-
-    func testEveryQueryOccurrenceHasItsOwnOutcome() throws {
-        try define("key1", "s3cret+1")
-        ApproovService.addSubstitutionQueryParam(key: "k")
-        let response = update(try request(base + "/a?z=%2F&k=key1&other=1&k=missing#frag"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
-        XCTAssertEqual(response.request.url?.absoluteString, base + "/a?z=%2F&k=s3cret+1&other=1&k=missing#frag")
     }
 
     func testAQueryKeyIsALiteralNotAPattern() throws {

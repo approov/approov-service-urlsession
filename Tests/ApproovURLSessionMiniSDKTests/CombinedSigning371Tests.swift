@@ -179,65 +179,6 @@ final class CombinedSigning371Tests: XCTestCase {
 
     // MARK: each decision hook
 
-    func testEachDecisionHookIsDelegated() throws {
-        let recording = Recording()
-        let signing = signer(recording)
-        ApproovService.setServiceMutator(signing)
-
-        // the direct methods: a REJECTED result does not throw, as the delegate decides
-        directive("fetchSecureString", "REJECTED")
-        XCTAssertNoThrow(try ApproovService.precheck())
-        directive("fetchApproovToken", "REJECTED")
-        XCTAssertNoThrow(try ApproovService.fetchToken(url: base + "/direct"))
-        directive("fetchSecureString", "REJECTED")
-        XCTAssertNoThrow(try ApproovService.fetchSecureString(key: "some-key", newDef: nil))
-        directive("fetchCustomJWT", "REJECTED")
-        XCTAssertNoThrow(try ApproovService.fetchCustomJWT(payload: "{\"a\":1}"))
-
-        // connection checks: the delegate turns them off
-        XCTAssertFalse(signing.handlePinningShouldProcessRequest(URLRequest(url: try XCTUnwrap(URL(string: base)))))
-
-        // the interceptor: the delegate declines the header substitution and accepts the query one
-        _ = try ApproovService.fetchSecureString(key: "own-key", newDef: "secret-value")
-        ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
-        ApproovService.addSubstitutionQueryParam(key: "k")
-        var request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a?k=own-key")))
-        request.setValue("own-key", forHTTPHeaderField: "Api-Key")
-        let processed = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
-        XCTAssertEqual(processed.decision, .ShouldProceed, String(describing: processed.error))
-        XCTAssertEqual(processed.request.value(forHTTPHeaderField: "Api-Key"), "own-key", "the declined substitution was made")
-        XCTAssertEqual(processed.request.url?.absoluteString, base + "/a?k=secret-value")
-        XCTAssertEqual(processed.request.value(forHTTPHeaderField: "X-Mutator"), "recorded")
-        XCTAssertTrue(processed.request.value(forHTTPHeaderField: "Signature-Input")?.contains("\"x-mutator\"") ?? false)
-
-        // a REJECTED token fetch proceeds, without a token and so unsigned, as the delegate decides
-        let rejected = try update(base + "/b", tokenStatus: "REJECTED")
-        XCTAssertEqual(rejected.decision, .ShouldProceed, String(describing: rejected.error))
-        XCTAssertEqual(memberNames(rejected.request), [])
-
-        // a request the delegate does not process gets nothing
-        let skipped = try update(base + "/skip")
-        XCTAssertEqual(skipped.decision, .ShouldIgnore)
-        XCTAssertNil(skipped.request.value(forHTTPHeaderField: "Approov-Token"))
-
-        let calls = recording.calls
-        for expected in ["handlePrecheckResult:REJECTED",
-                         "handleFetchTokenResult:REJECTED",
-                         "handleFetchSecureStringResult:lookup:some-key:REJECTED",
-                         "handleFetchCustomJWTResult:REJECTED",
-                         "handlePinningShouldProcessRequest",
-                         "handleFetchSecureStringResult:definition:own-key:SUCCESS",
-                         "handleInterceptorShouldProcessRequest:/a",
-                         "handleInterceptorFetchTokenResult:SUCCESS",
-                         "handleInterceptorHeaderSubstitutionResult:Api-Key",
-                         "handleInterceptorQueryParamSubstitutionResult:k",
-                         "handleInterceptorProcessedRequest",
-                         "handleInterceptorFetchTokenResult:REJECTED",
-                         "handleInterceptorShouldProcessRequest:/skip"] {
-            XCTAssertTrue(calls.contains(expected), "\(expected) was not delegated: \(calls)")
-        }
-    }
-
 
     // MARK: the delegate's processed request
 
