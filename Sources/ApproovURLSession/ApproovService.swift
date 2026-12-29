@@ -993,7 +993,7 @@ public class ApproovService {
      * @param followUp is the follow-up request
      * @return the body of the attempt, or nil if the follow-up does not carry it as a stream
      */
-    static func redirectBody(from record: [String: Any]?, for followUp: URLRequest) -> Data? {
+    private static func redirectBody(from record: [String: Any]?, for followUp: URLRequest) -> Data? {
         guard let record, let body = record["body"] as? Data, let method = record["method"] as? String,
               followUp.httpBody == nil, followUp.httpBodyStream != nil,
               (followUp.httpMethod ?? "GET") == method else {
@@ -1003,17 +1003,52 @@ public class ApproovService {
     }
 
     /**
+     * Builds the request for a redirect target as if the app wrote it. It has the URL, method and body that
+     * URLSession gives it. Each header that the package set on the redirected request gets the value that the
+     * app wrote, or is left out if the app wrote none. A header that URLSession does not send to the target
+     * stays left out. The headers are found by name, so nothing that the package added goes to the target
+     * even if the network stack wrote its value in another form.
+     *
+     * @param request is the request that URLSession built for the target
+     * @param record is the record of the request that was redirected, or nil if the package did not change it
+     * @param sessionConfig is any configuration of the session, whose httpAdditionalHeaders URLSession sends to each target
+     * @param isUpload is true for an upload task
+     * @return the request for the target
+     */
+    static func redirectRequest(_ request: URLRequest, record: [String: Any]?, sessionConfig: URLSessionConfiguration?,
+                                isUpload: Bool = false) -> URLRequest {
+        guard let record else {
+            return request
+        }
+        var built = request
+        for entry in record["headers"] as? [[String: Any]] ?? [] {
+            guard let name = entry["name"] as? String, built.value(forHTTPHeaderField: name) != nil else {
+                continue
+            }
+            let configured = sessionConfig?.httpAdditionalHeaders?.first {
+                ($0.key as? String)?.caseInsensitiveCompare(name) == .orderedSame
+            }?.value as? String
+            built.setValue(entry["app"] as? String ?? configured, forHTTPHeaderField: name)
+        }
+        // A 307 or 308 gives the body as a stream, which can be read only once. The same body as data can get
+        // a Content-Digest. An upload task sends its own body, not the one in its request.
+        if !isUpload, let body = redirectBody(from: record, for: built) {
+            built.httpBody = body
+        }
+        return settingProtection(nil, on: built)
+    }
+
+    /**
      * Strips what the layer added to a request it protected. A header still holding the value the layer
      * installed is restored to the app's own value, or removed if the app had none, while a header the app
      * changed since is kept. A substituted query is restored to the app's placeholder only if the URL is
      * still the one the protection was applied to; any other URL is left exactly as it is.
      *
      * @param request is the request, which may be a later attempt of a protected request
-     * @param record is the record of the protection, by default the one the request carries
      * @return the request without the layer's protection
      */
-    static func stripProtection(_ request: URLRequest, record: [String: Any]? = nil) -> URLRequest {
-        guard let record = record ?? protectionRecord(of: request) else {
+    static func stripProtection(_ request: URLRequest) -> URLRequest {
+        guard let record = protectionRecord(of: request) else {
             return request
         }
         var stripped = request

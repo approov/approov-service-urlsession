@@ -270,27 +270,25 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/1411626-urlsession
      */
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        // what the layer added to the attempt that was redirected is stripped before anyone sees the
-        // follow-up, which is then protected as a brand-new request for its target; an attempt the layer
-        // did not protect is followed as it is
-        let record = ApproovService.protectionRecord(of: task.currentRequest) ?? ApproovService.protectionRecord(of: request)
-        var followUp = record.map { ApproovService.stripProtection(request, record: $0) } ?? request
-        // a 307 or 308 follow-up carries the body as a one-shot stream, which is never read, so the body
-        // recorded for the attempt that was redirected is put back as data, the same bytes the stream holds,
-        // so that the follow-up can be digested and signed as the attempt was; an upload task sends its own
-        // body, not the one in the request, so it is left as it is
-        if !(task is URLSessionUploadTask), let body = ApproovService.redirectBody(from: record, for: followUp) {
-            followUp.httpBody = body
+        // the package does not process a WebSocket task
+        if task is URLSessionWebSocketTask {
+            forwardRedirect(session, task: task, response: response, request: request, completionHandler: completionHandler)
+            return
         }
+        // the target is a new request, which the delegate of the app gets as if the app wrote it, and the
+        // package then processes the one that the delegate returns
+        let record = ApproovService.protectionRecord(of: task.currentRequest) ?? ApproovService.protectionRecord(of: request)
+        let followUp = ApproovService.redirectRequest(request, record: record, sessionConfig: session.configuration,
+                                                      isUpload: task is URLSessionUploadTask)
         let protect: (URLRequest?) -> Void = { next in
-            guard let next, record != nil, ApproovService.isApproovEnabled() else {
+            guard let next, ApproovService.isApproovEnabled() else {
                 completionHandler(next)
                 return
             }
-            // the query of a follow-up is the server's, so its values are never looked up as secure
-            // string names, unless the follow-up is the app's own request URL again
+            // the server writes the URL of a target, so its values are looked up as secure strings only if it
+            // is the URL that the app wrote
             let appURL = task.originalRequest.flatMap { ApproovService.stripProtection($0).url }
-            let substitutesQuery = appURL != nil && next.url == appURL
+            let substitutesQuery = appURL != nil && next.url?.absoluteString == appURL?.absoluteString
             // the token fetch may take a while, so it is not made on the delegate queue
             DispatchQueue.global(qos: .userInitiated).async {
                 let update = ApproovService.updateRequestWithApproov(request: next, sessionConfig: session.configuration,
@@ -312,11 +310,17 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
                 }
             }
         }
+        forwardRedirect(session, task: task, response: response, request: followUp, completionHandler: protect)
+    }
+
+    // asks the delegate of the app about a redirect, or follows it if the delegate does not decide redirects
+    private func forwardRedirect(_ session: URLSession, task: URLSessionTask, response: HTTPURLResponse, request: URLRequest,
+                                 completionHandler: @escaping (URLRequest?) -> Void) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate,
            delegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:))) {
-            delegate.urlSession?(visible(session), task: task, willPerformHTTPRedirection: response, newRequest: followUp, completionHandler: protect)
+            delegate.urlSession?(visible(session), task: task, willPerformHTTPRedirection: response, newRequest: request, completionHandler: completionHandler)
         } else {
-            protect(followUp)
+            completionHandler(request)
         }
     }
     
