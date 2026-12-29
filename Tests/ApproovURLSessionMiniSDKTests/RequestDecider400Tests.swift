@@ -15,6 +15,7 @@
 // THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import XCTest
+import Combine
 import Foundation
 import Approov
 @testable import ApproovURLSessionPackage
@@ -244,7 +245,14 @@ final class RequestDecider400Tests: XCTestCase {
         let outcomes = record(.fail)
         let session = ApproovURLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        let (_, error) = session.dataTaskPublisherWithApproov(for: try request(base + "/a"))
+        let done = expectation(description: "publisher")
+        var error: Error?
+        let subscription = session.dataTaskPublisherWithApproov(for: try request(base + "/a")).sink(receiveCompletion: {
+            if case let .failure(failure) = $0 { error = failure }
+            done.fulfill()
+        }, receiveValue: { _ in })
+        wait(for: [done], timeout: 20)
+        subscription.cancel()
         XCTAssertEqual(outcomes.all.count, 1)
         XCTAssertEqual(stopped(error)?.status, .success)
     }

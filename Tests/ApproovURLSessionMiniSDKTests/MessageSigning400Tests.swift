@@ -83,50 +83,6 @@ final class MessageSigning400Tests: XCTestCase {
         ApproovMessageSigning.accountSignatureForTesting = account ? { _ in "not-base64" } : nil
     }
 
-    // the value of one member of a dictionary header, or nil if it has no such member
-    private func member(_ name: String, of field: String, in request: URLRequest) -> String? {
-        guard let value = request.value(forHTTPHeaderField: field) else { return nil }
-        let text = ", " + value
-        guard let start = text.range(of: ", \(name)=")?.upperBound else { return nil }
-        let end = text.range(of: ", (install|account)=", options: .regularExpression, range: start..<text.endIndex)?.lowerBound
-        return String(text[start..<(end ?? text.endIndex)])
-    }
-
-    // the names of the components that both signatures cover, once both signatures verify over them
-    private func verifiedComponents(_ request: URLRequest, file: StaticString = #filePath, line: UInt = #line) throws -> [String] {
-        var covered: [[String]] = []
-        for name in ["install", "account"] {
-            let input = try XCTUnwrap(member(name, of: "Signature-Input", in: request), name, file: file, line: line)
-            let list = try XCTUnwrap(input.components(separatedBy: ")").first).dropFirst()
-            let components = list.components(separatedBy: " ").map { String($0.dropFirst().dropLast()) }
-            var message = ""
-            for component in components {
-                let value: String?
-                switch component {
-                case "@method": value = request.httpMethod
-                case "@target-uri": value = request.url?.absoluteString
-                default: value = request.value(forHTTPHeaderField: component)
-                }
-                message += "\"\(component)\": \(try XCTUnwrap(value, component, file: file, line: line))\n"
-            }
-            message += "\"@signature-params\": \(input)"
-            let value = try XCTUnwrap(member(name, of: "Signature", in: request), name, file: file, line: line)
-            let signature = try XCTUnwrap(Data(base64Encoded: String(value.dropFirst().dropLast())), file: file, line: line)
-            if name == "install" {
-                let der = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(Approov.getInstallPublicKey())))
-                let key = try P256.Signing.PublicKey(derRepresentation: der)
-                XCTAssertTrue(key.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: signature), for: Data(message.utf8)),
-                              "the install signature does not cover:\n\(message)", file: file, line: line)
-            } else {
-                XCTAssertEqual(signature.base64EncodedString(), Approov.getMessageSignature(message),
-                               "the account signature does not cover:\n\(message)", file: file, line: line)
-            }
-            covered.append(components)
-        }
-        XCTAssertEqual(covered[0], covered[1], file: file, line: line)
-        return covered[0]
-    }
-
     // MARK: the setting
 
     func testSigningIsOnByDefaultAndTheSettingTurnsItOff() throws {

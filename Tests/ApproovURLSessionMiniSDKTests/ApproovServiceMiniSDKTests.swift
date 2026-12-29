@@ -289,10 +289,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let session = ApproovURLSession(configuration: configuration)
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
 
-        let (publisher, error) = session.dataTaskPublisherWithApproov(for: request)
-        XCTAssertNil(error)
-
-        publisher
+        session.dataTaskPublisherWithApproov(for: request)
             .sink(
                 receiveCompletion: { completion in
                     if case let .failure(error) = completion {

@@ -14,6 +14,7 @@
 // ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH
 // THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+import Combine
 import Foundation
 import os.log
 
@@ -337,33 +338,24 @@ public class ApproovURLSession: URLSession {
     
     // MARK: Combine Publisher Tasks
     /**
-     *  Returns a publisher that wraps a URL session data task for a given URL request.
-     *  https://developer.apple.com/documentation/foundation/urlsession
+     * Returns a publisher that sends a request with Approov protection, in place of
+     * URLSession.dataTaskPublisher(for:), which an extension of URLSession defines and a subclass cannot
+     * override. The package processes the request when a subscriber asks for data, and not on the thread of
+     * the caller. Each subscription sends its own request. If the package fails the request, the subscriber
+     * gets the error and nothing is sent. A subscription that is cancelled before the request goes out sends
+     * nothing.
+     *
+     * @param request is the request to send
+     * @return a publisher of the data and the response
      */
-    public func dataTaskPublisherWithApproov(for request: URLRequest) -> (URLSession.DataTaskPublisher , Error?) {
-        // in this case we must perform the Approov update in the context of the caller - which may mean that the calling
-        // thread experience some delay to the potential network request to Approov
-        let approovUpdateResponse = ApproovService.updateRequestWithApproov(request: request, sessionConfig: urlSessionConfiguration)
-        switch approovUpdateResponse.decision {
-        case .ShouldProceed:
-            // go ahead and make the API call with the provided request object
-            return (self.pinnedURLSession.dataTaskPublisher(for: approovUpdateResponse.request), nil)
-        case .ShouldIgnore:
-            // we should ignore the ApproovService request response and just perform the original request
-            return (self.pinnedURLSession.dataTaskPublisher(for: request), nil)
-        // .ShouldFail .ShouldRetry are treated the same here
-        default:
-            // the request fails alone, reported by the error: the session and its other tasks are untouched
-            let sessionTaskPublisher = self.pinnedURLSession.dataTaskPublisher(for: approovUpdateResponse.request)
-            return (sessionTaskPublisher, approovUpdateResponse.error)
-        }
+    public func dataTaskPublisherWithApproov(for request: URLRequest) -> AnyPublisher<URLSession.DataTaskPublisher.Output, Error> {
+        return ApproovDataTaskPublisher(request: request, session: self).eraseToAnyPublisher()
     }
     
     /**
-     *  Returns a publisher that wraps a URL session data task for a given URL request. Previous naming of the method.
-     *  https://developer.apple.com/documentation/foundation/urlsession
+     * Returns the publisher of dataTaskPublisherWithApproov(for:). Previous name of the method.
      */
-    public func dataTaskPublisherApproov(for request: URLRequest) -> (URLSession.DataTaskPublisher, Error?) {
+    public func dataTaskPublisherApproov(for request: URLRequest) -> AnyPublisher<URLSession.DataTaskPublisher.Output, Error> {
         return dataTaskPublisherWithApproov(for: request)
     }
     

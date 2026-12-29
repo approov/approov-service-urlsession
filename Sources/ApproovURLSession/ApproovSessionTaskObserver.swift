@@ -420,12 +420,7 @@ public class ApproovSessionTaskObserver: NSObject {
 
             switch updateResponse.decision {
             case .ShouldProceed:
-                let selector = NSSelectorFromString("updateCurrentRequest:")
-                if task.responds(to: selector) {
-                    task.perform(selector, with: updateResponse.request)
-                } else {
-                    ApproovService.log(.error, "ApproovService: Unable to modify NSURLRequest headers; object instance is of type \(type(of: task).description())")
-                }
+                ApproovSessionTaskObserver.update(task, from: currentRequest, to: updateResponse.request)
                 // finished once the request is updated, so a resume held meanwhile sends the protected request
                 self.finish(task, registration)
                 self.resumeIfSuspended(task)
@@ -456,6 +451,38 @@ public class ApproovSessionTaskObserver: NSObject {
                 task.cancel()
             }
         }
+    }
+
+    /**
+     * Gives a task its protected request, and checks that the task has it. URLSession has no public method for
+     * this, so the method can be missing or do nothing in a later OS version. The request then goes out as the
+     * app wrote it, and an error is logged for it. Nothing is done if the package changed nothing.
+     *
+     * @param task is the suspended task
+     * @param current is the request that the task has
+     * @param protected is the request that the task must send
+     */
+    private static func update(_ task: URLSessionTask, from current: URLRequest, to protected: URLRequest) {
+        if protected.url == current.url && protected.allHTTPHeaderFields == current.allHTTPHeaderFields {
+            return
+        }
+        let selector = NSSelectorFromString("updateCurrentRequest:")
+        let responds = task.responds(to: selector)
+        if responds {
+            task.perform(selector, with: protected)
+        }
+        if !responds || !has(task.currentRequest, contentOf: protected) {
+            ApproovService.log(.error, "ApproovService: request to \(protected.url?.host ?? "") is sent without Approov protection: "
+                + "\(type(of: task)) \(responds ? "did not accept" : "has no method to accept") the protected request")
+        }
+    }
+
+    // tells if a request has the URL and each header of another one, as URLSession can add headers of its own
+    private static func has(_ request: URLRequest?, contentOf protected: URLRequest) -> Bool {
+        guard let request, request.url == protected.url else {
+            return false
+        }
+        return (protected.allHTTPHeaderFields ?? [:]).allSatisfy { request.value(forHTTPHeaderField: $0.key) == $0.value }
     }
 
     /// Tells if the app cancelled a task, or if the task ended, so that its request is not to be sent.

@@ -28,6 +28,8 @@ Entries marked **Breaking** need a change in your app or your backend.
 - **Breaking:** A connection uses OS trust when the SDK cannot give the pins. The package logs an error that names the host.
 - **Breaking:** An excluded request is not checked against the pins. The package matches the exclusions against `https://host:port` for this, so an exclusion for only some paths does not remove the check.
 - **Breaking:** The delegate of an `ApproovURLSession` gets that session in its callbacks, not an internal `URLSession`.
+- **Breaking:** `dataTaskPublisherWithApproov(for:)` returns one `AnyPublisher<URLSession.DataTaskPublisher.Output, Error>`. It processes the request when a subscriber asks for data, and gives an error of the package to the subscriber.
+- If `URLSession` does not accept the protected request, the request goes out as your app wrote it, and the package logs an error that names the host.
 - **Breaking:** The package processes each redirect as a new request for its target, also if it changed nothing in the first request.
 - **Breaking:** The package never changes the URL of a redirect target. It substitutes query parameters only if the URL is equal to the URL that your app wrote.
 - The package reads the pins after every token fetch, and after a secure string or custom JWT fetch that reports a configuration change.

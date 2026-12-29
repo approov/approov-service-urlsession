@@ -15,6 +15,7 @@
 // THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import XCTest
+import Combine
 import Foundation
 import Combine
 import Approov
@@ -83,8 +84,12 @@ final class ErrorSurface370Tests: XCTestCase {
         ApproovService.setRequestDecider { _ in .fail }
         MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\"}}")
-        let (_, error) = session.dataTaskPublisherWithApproov(for: URLRequest(url: targetURL))
-        XCTAssertNotNil(error)
+        let failed = expectation(description: "publisher")
+        let subscription = session.dataTaskPublisherWithApproov(for: URLRequest(url: targetURL)).sink(receiveCompletion: {
+            if case .failure = $0 { failed.fulfill() }
+        }, receiveValue: { _ in })
+        wait(for: [failed], timeout: 20)
+        subscription.cancel()
         let settled = expectation(description: "cancellation would have reached the other task")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { settled.fulfill() }
         wait(for: [settled], timeout: 5)
