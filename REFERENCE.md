@@ -28,7 +28,7 @@ A secure string outcome never fails a request. Signing never fails a request.
 | `fetchStatusError(message:status:)` | Any other fetch status caused the error. |
 | `rejectionError(message:ARC:rejectionReasons:)` | `fetchSecureString` or `fetchCustomJWT` returned `REJECTED`, because the app failed attestation. It carries the [Attestation Response Code](https://approov.io/docs/latest/approov-usage-documentation/#attestation-response-code), which your user can give to your app support. It also carries the [Rejection Reasons](https://approov.io/docs/latest/approov-usage-documentation/#rejection-reasons), if the feature is enabled. |
 | `permanentError(message:)` | An error without a fetch status, such as a call before `initialize`. |
-| `initializationFailure(message:)`, `configurationError(message:)`, `pinningError(message:)` | The package does not give your app these errors. |
+| `pinningError(message:)` | The package does not give your app this error. A failed connection check gives a `URLError`. |
 
 `tokenFetchStatus` returns the fetch status that caused the error, or `nil` if there is none. An error message never has a token, a secure string, a path or a query.
 

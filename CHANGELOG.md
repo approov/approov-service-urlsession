@@ -33,6 +33,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - `setApproovHeader`, `getApproovTokenHeader`, `setApproovTraceIDHeader` and `getApproovTraceIDHeader` are removed. Use `setTokenHeader`, `getTokenHeader`, `setTraceIDHeader` and `getTraceIDHeader`.
 - `dataTaskPublisherApproov` is removed. Use `dataTaskPublisherWithApproov`, which now returns only the publisher.
 - `ApproovSessionTaskObserver` is removed, with its `enableLogging`. For the log lines of each task, use `setLoggingLevel(.debug)`.
+- `ApproovError.initializationFailure` and `ApproovError.configurationError` are removed. `initialize` throws the error of the SDK. A configuration method logs an error and does not throw.
 - `setDevKey`, `setDataHashInToken` and `getDeviceID` now throw, so call them with `try`.
 - A `switch` over `ApproovError` needs the new case `fetchStatusError`, and `networkingError` has a second value, the status.
 - Code of your own that uses the Approov SDK status `.mitmDetected` uses `.untrustedNetwork`.

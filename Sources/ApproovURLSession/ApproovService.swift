@@ -20,8 +20,6 @@ import os.log
 
 /// The errors of the package. A message never has a token, a secure string, a path or a query.
 public enum ApproovError: Error, LocalizedError {
-    case initializationFailure(message: String)
-    case configurationError(message: String)
     case pinningError(message: String)
     /// A network status: NO_NETWORK, POOR_NETWORK or UNTRUSTED_NETWORK. Your app can try again.
     case networkingError(message: String, status: ApproovTokenFetchStatus)
@@ -39,7 +37,7 @@ public enum ApproovError: Error, LocalizedError {
             return status
         case .rejectionError:
             return .rejected
-        case .initializationFailure, .configurationError, .pinningError, .permanentError:
+        case .pinningError, .permanentError:
             return nil
         }
     }
@@ -47,9 +45,7 @@ public enum ApproovError: Error, LocalizedError {
     public var localizedDescription: String {
         get {
             switch self {
-            case let .initializationFailure(message),
-                 let .configurationError(message),
-                 let .pinningError(message),
+            case let .pinningError(message),
                  let .networkingError(message, _),
                  let .fetchStatusError(message, _),
                  let .permanentError(message):

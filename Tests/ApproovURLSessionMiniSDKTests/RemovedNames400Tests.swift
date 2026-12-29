@@ -25,7 +25,7 @@ final class RemovedNames400Tests: XCTestCase {
         "getApproovTokenHeader", "setApproovTraceIDHeader", "getApproovTraceIDHeader", "dataTaskPublisherApproov",
         "ApproovServiceMutator", "setServiceMutator", "getServiceMutator", "ApproovDefaultMessageSigning",
         "SignatureParametersFactory", "getMessageSignature", "getAccountMessageSignature",
-        "getInstallMessageSignature", "enableLogging",
+        "getInstallMessageSignature", "enableLogging", "initializationFailure", "configurationError",
     ]
     // these stay as internal types
     private let internalOnly = ["ApproovSessionTaskObserver", "SignatureParameters"]

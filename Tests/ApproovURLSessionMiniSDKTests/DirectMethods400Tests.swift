@@ -77,8 +77,7 @@ final class DirectMethods400Tests: XCTestCase {
         XCTAssertEqual(ApproovError.networkingError(message: "m", status: .poorNetwork).tokenFetchStatus, .poorNetwork)
         XCTAssertEqual(ApproovError.fetchStatusError(message: "m", status: .disabled).tokenFetchStatus, .disabled)
         XCTAssertEqual(ApproovError.rejectionError(message: "m", ARC: "", rejectionReasons: "").tokenFetchStatus, .rejected)
-        for error in [ApproovError.permanentError(message: "m"), .initializationFailure(message: "m"),
-                      .configurationError(message: "m"), .pinningError(message: "m")] {
+        for error in [ApproovError.permanentError(message: "m"), .pinningError(message: "m")] {
             XCTAssertNil(error.tokenFetchStatus, "\(error)")
         }
     }
