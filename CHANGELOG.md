@@ -16,12 +16,16 @@ Entries marked **Breaking** need a change in your app or your backend.
 - **Breaking:** Only the status `SUCCESS` changes a secure string placeholder. For any other status the value stays as your app wrote it. The package no longer writes a status name in its place.
 - **Breaking:** The package looks up a value as a secure string only if it has 1 to 64 characters from `A-Z a-z 0-9 . _ ~ -`. For a query parameter, this applies to the percent-decoded value.
 - **Breaking:** Only the first occurrence of a query parameter can be a placeholder. The package never looks up or changes the others.
-- **Breaking:** `ApproovError.networkingError` carries the token fetch status with its message. A status that is not a network status gives the new `ApproovError.fetchStatusError`, also from `fetchToken`, `fetchSecureString` and `fetchCustomJWT`.
+- **Breaking:** `ApproovError.networkingError` carries the token fetch status with its message. A status that is not a network status gives the new `ApproovError.fetchStatusError`.
+- **Breaking:** `fetchToken`, `fetchSecureString` and `fetchCustomJWT` throw for each status other than `SUCCESS`. `fetchSecureString` still returns `nil` for `UNKNOWN_KEY`.
+- **Breaking:** `setDevKey`, `setDataHashInToken` and `getDeviceID` throw if Approov protection is not enabled.
+- **Breaking:** A configuration method changes nothing and logs one error for a bad argument. Bad arguments are a header name or prefix that a request cannot carry, and one header for both token binding and substitution.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
 - A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
 
 ### Added
 - `setRequestDecider(_:)` sets a function that decides, for each request, if it goes ahead. The function gets the host, the token fetch status, the ARC and the status of each secure string that the package looked up.
+- `ApproovError.tokenFetchStatus` returns the fetch status that caused the error, or `nil`.
 - `setStatusHeader(header:)` and `getStatusHeader()`. The `Approov-Status` header carries the name of the token fetch status, such as `NO_NETWORK`. `nil` turns it off.
 
 ### Removed

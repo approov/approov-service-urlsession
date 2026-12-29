@@ -18,15 +18,32 @@ import Foundation
 import Approov
 import os.log
 
-// Approov error conditions
+/// The errors of the package. A message never has a token, a secure string, a path or a query.
 public enum ApproovError: Error, LocalizedError {
     case initializationFailure(message: String)
     case configurationError(message: String)
     case pinningError(message: String)
+    /// A network status: NO_NETWORK, POOR_NETWORK or UNTRUSTED_NETWORK. Your app can try again.
     case networkingError(message: String, status: ApproovTokenFetchStatus)
+    /// Any other fetch status.
     case fetchStatusError(message: String, status: ApproovTokenFetchStatus)
+    /// An error without a fetch status.
     case permanentError(message: String)
+    /// A rejected secure string or custom JWT.
     case rejectionError(message: String, ARC: String, rejectionReasons: String)
+
+    /// The fetch status that caused the error, or nil if the error has none.
+    public var tokenFetchStatus: ApproovTokenFetchStatus? {
+        switch self {
+        case let .networkingError(_, status), let .fetchStatusError(_, status):
+            return status
+        case .rejectionError:
+            return .rejected
+        case .initializationFailure, .configurationError, .pinningError, .permanentError:
+            return nil
+        }
+    }
+
     public var localizedDescription: String {
         get {
             switch self {
@@ -213,9 +230,8 @@ public class ApproovService {
      * Initializes the ApproovService with the config obtained using `approov sdk -getConfigString`
      * or in the original onboarding email. The service layer resets its own configuration state
      * on a successful call, including the request decider. If using a non-empty config, the platform SDK is
-     * contacted first; state is
-     * only modified after the SDK confirms success, preserving the current operating mode
-     * (protected or bypass) if the call fails.
+     * contacted first; state is only modified after the SDK confirms success, preserving the current
+     * operating mode (protected or bypass) if the call fails.
      *
      * @param config is the configuration to be used, or an empty string to bypass the actual initialization
      * @param comment is an optional comment to be passed to the SDK
@@ -333,6 +349,41 @@ public class ApproovService {
         return isApproovEnabled()
     }
 
+    // throws if Approov protection is not enabled, for a method that calls the SDK
+    private static func requireProtection(_ method: String) throws {
+        if !isApproovEnabled() {
+            log(.error, "ApproovService: \(method): SDK not initialized")
+            throw ApproovError.permanentError(message: "\(method): SDK not initialized")
+        }
+    }
+
+    /**
+     * Tells if a string can be the name of a header: one or more of the characters that RFC 9110 permits.
+     *
+     * @param name is the name
+     * @return true if a request can carry a header with this name
+     */
+    static func isHeaderName(_ name: String) -> Bool {
+        return !name.isEmpty && name.utf8.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"):
+                return true
+            default:
+                return "!#$%&'*+-.^_`|~".utf8.contains(byte)
+            }
+        }
+    }
+
+    // checks the arguments of a configuration method, and logs one error if a request cannot carry them;
+    // the line has neither argument, because one of them could be a value given by mistake
+    private static func canSend(header: String, prefix: String = "", method: String) -> Bool {
+        if isHeaderName(header) && isHeaderCarriable(prefix) {
+            return true
+        }
+        log(.error, "ApproovService: \(method): a request cannot carry this header name or prefix, nothing is changed")
+        return false
+    }
+
     /**
      * Sets a development key indicating that the app is a development version and it should
      * pass attestation even if the app is not registered or it is running on an emulator. The
@@ -342,12 +393,10 @@ public class ApproovService {
      * some way as part of the testing process.
      *
      * @param devKey is the development key to be used
+     * @throws ApproovError if Approov protection is not enabled
      */
-    public static func setDevKey(devKey: String) {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: setDevKey: SDK not initialized")
-            return
-        }
+    public static func setDevKey(devKey: String) throws {
+        try requireProtection("setDevKey")
         stateQueue.sync {
             Approov.setDevKey(devKey)
             log(.debug, "ApproovService: setDevKey")
@@ -358,11 +407,15 @@ public class ApproovService {
      * Sets the header that the Approov token is added on, as well as an optional
      * prefix String (such as "Bearer "). By default the token is provided on
      * "Approov-Token" with no prefix.
+     * An argument that a request cannot carry changes nothing, and the package logs an error.
      *
      * @param header is the header to place the Approov token on
      * @param prefix is any prefix String for the Approov token header, or nil for no prefix
      */
     public static func setTokenHeader(header: String, prefix: String?) {
+        guard canSend(header: header, prefix: prefix ?? "", method: "setTokenHeader") else {
+            return
+        }
         stateQueue.sync {
             approovTokenHeader = header
             approovTokenPrefix = prefix ?? ""
@@ -395,10 +448,14 @@ public class ApproovService {
     /**
      * Sets the header name used to provide the optional Approov TraceID debug value. Passing
      * nil disables the TraceID header.
+     * An argument that a request cannot carry changes nothing, and the package logs an error.
      *
      * @param header is the header to place the Approov TraceID on, or nil to disable it
      */
     public static func setTraceIDHeader(header: String?) {
+        if let header, !canSend(header: header, method: "setTraceIDHeader") {
+            return
+        }
         stateQueue.sync {
             approovTraceIDHeader = header
             log(.debug, "ApproovService: setTraceIDHeader: \(header ?? "nil")")
@@ -419,10 +476,14 @@ public class ApproovService {
     /**
      * Sets the header that carries the name of the token fetch status, such as "NO_NETWORK". The
      * default is "Approov-Status". The header is not proof of anything, because any client can send it.
+     * An argument that a request cannot carry changes nothing, and the package logs an error.
      *
      * @param header is the header to place the status name on, or nil to turn it off
      */
     public static func setStatusHeader(header: String?) {
+        if let header, !canSend(header: header, method: "setStatusHeader") {
+            return
+        }
         stateQueue.sync {
             approovStatusHeader = header
             log(.debug, "ApproovService: setStatusHeader: \(header ?? "nil")")
@@ -477,12 +538,20 @@ public class ApproovService {
      * header should be chosen whose value is unchanging for most requests (such as an
      * Authorization header). A hash of the header value is included in the issued Approov tokens
      * to bind them to the value. This may then be verified by the backend API integration. This
-     * method should typically only be called once.
+     * method should typically only be called once. A header name that a request cannot carry, or a header
+     * that is already used for secure string substitution, changes nothing, and the package logs an error.
      *
-     * @param header is the header to use for Approov token binding
+     * @param header is the header to use for Approov token binding, or an empty string to turn it off
      */
     public static func setBindingHeader(header: String) {
+        guard header.isEmpty || canSend(header: header, method: "setBindingHeader") else {
+            return
+        }
         stateQueue.sync {
+            if substitutionHeaders.keys.contains(where: { $0.caseInsensitiveCompare(header) == .orderedSame }) {
+                log(.error, "ApproovService: setBindingHeader: \(header) is used for secure string substitution, nothing is changed")
+                return
+            }
             bindingHeader = header
             log(.debug, "ApproovService: setBindingHeader: \(header)")
         }
@@ -524,12 +593,21 @@ public class ApproovService {
      * secure string value which will be substituted into the header value instead. This allows
      * easy migration to the use of secure strings. A required prefix may be specified to deal
      * with cases such as the use of "Bearer " prefixed before values in an authorization header.
+     * An argument that a request cannot carry, or the token binding header, changes nothing, and the
+     * package logs an error.
      *
      * @param header is the header to be marked for substitution
      * @param prefix is any required prefix to the value being substituted or nil if not required
      */
     public static func addSubstitutionHeader(header: String, prefix: String?) {
+        guard canSend(header: header, prefix: prefix ?? "", method: "addSubstitutionHeader") else {
+            return
+        }
         stateQueue.sync {
+            if header.caseInsensitiveCompare(bindingHeader) == .orderedSame {
+                log(.error, "ApproovService: addSubstitutionHeader: \(header) is the token binding header, nothing is changed")
+                return
+            }
             if prefix == nil {
                 substitutionHeaders[header] = ""
                 log(.debug, "ApproovService: addSubstitutionHeader: \(header)")
@@ -667,10 +745,7 @@ public class ApproovService {
      * @throws ApproovError if there was a problem
      */
     public static func precheck() throws {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: precheck: SDK not initialized")
-            throw ApproovError.permanentError(message: "precheck: SDK not initialized")
-        }
+        try requireProtection("precheck")
         // try to fetch a non-existent secure string in order to check for a rejection
         let approovResults = Approov.fetchSecureStringAndWait("precheck-dummy-key", nil)
         recordLastARC(approovResults)
@@ -688,13 +763,11 @@ public class ApproovService {
      * that different Approov apps on the same device will return a different ID. Moreover, the ID may be
      * changed by an uninstall and reinstall of the app.
      *
-     * @return String of the device ID or nil in case of an error
+     * @return String of the device ID or nil if the SDK has none
+     * @throws ApproovError if Approov protection is not enabled
      */
-    public static func getDeviceID() -> String? {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: getDeviceID: SDK not initialized")
-            return nil
-        }
+    public static func getDeviceID() throws -> String? {
+        try requireProtection("getDeviceID")
         let deviceID = Approov.getDeviceID()
         if (deviceID != nil) {
             log(.debug, "ApproovService: getDeviceID \(deviceID!)")
@@ -710,12 +783,10 @@ public class ApproovService {
      * data. Note that the data is hashed locally and never sent to the Approov cloud service.
      *
      * @param data is the data to be hashed and set in the token
+     * @throws ApproovError if Approov protection is not enabled
      */
-    public static func setDataHashInToken(data: String) {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: setDataHashInToken: SDK not initialized")
-            return
-        }
+    public static func setDataHashInToken(data: String) throws {
+        try requireProtection("setDataHashInToken")
         log(.debug, "ApproovService: setDataHashInToken")
         Approov.setDataHashInToken(data)
     }
@@ -729,10 +800,7 @@ public class ApproovService {
      * @throws ApproovError if Approov protection is not enabled
      */
     public static func setInstallAttributes(_ attrs: String) throws {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: setInstallAttributes: SDK not initialized")
-            throw ApproovError.permanentError(message: "setInstallAttributes: SDK not initialized")
-        }
+        try requireProtection("setInstallAttributes")
         log(.debug, "ApproovService: setInstallAttributes")
         Approov.setInstallAttrsInToken(attrs)
     }
@@ -741,7 +809,7 @@ public class ApproovService {
      * Performs an Approov token fetch for the given URL. This should be used in situations where it
      * is not possible to use the networking interception to add the token. This will
      * likely require network access so may take some time to complete. If the attestation fails
-     * for any reason then an ApproovError is thrown. This will be ApproovNetworkException for
+     * for any reason then an ApproovError is thrown. This will be ApproovError.networkingError for
      * networking issues where a user initiated retry of the operation should be allowed. Note that
      * the returned token should NEVER be cached by your app, you should call this function when
      * it is needed.
@@ -751,10 +819,7 @@ public class ApproovService {
      * @throws ApproovError if there was a problem
      */
     public static func fetchToken(url: String) throws -> String {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: fetchToken: SDK not initialized")
-            throw ApproovError.permanentError(message: "fetchToken: SDK not initialized")
-        }
+        try requireProtection("fetchToken")
         // fetch the Approov token
         let result: ApproovTokenFetchResult = Approov.fetchTokenAndWait(url)
         recordLastARC(result)
@@ -823,10 +888,7 @@ public class ApproovService {
      * @throws ApproovError if Approov protection is not enabled
      */
     public static func getServerAdjustedCurrentTimeMS() throws -> Int64 {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: getServerAdjustedCurrentTimeMS: SDK not initialized")
-            throw ApproovError.permanentError(message: "getServerAdjustedCurrentTimeMS: SDK not initialized")
-        }
+        try requireProtection("getServerAdjustedCurrentTimeMS")
         return serverAdjustedTimeMS()
     }
 
@@ -1030,10 +1092,7 @@ public class ApproovService {
      * @throws ApproovError if there was a problem
      */
     public static func fetchSecureString(key: String, newDef: String?) throws -> String? {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: fetchSecureString: SDK not initialized")
-            throw ApproovError.permanentError(message: "fetchSecureString: SDK not initialized")
-        }
+        try requireProtection("fetchSecureString")
         // determine the type of operation as the values themselves cannot be logged
         var type = "lookup"
         if newDef != nil {
@@ -1063,10 +1122,7 @@ public class ApproovService {
      * @throws ApproovError if there was a problem
      */
     public static func fetchCustomJWT(payload: String) throws -> String? {
-        if !isApproovEnabled() {
-            log(.error, "ApproovService: fetchCustomJWT: SDK not initialized")
-            throw ApproovError.permanentError(message: "fetchCustomJWT: SDK not initialized")
-        }
+        try requireProtection("fetchCustomJWT")
         // fetch the custom JWT
         let approovResult = Approov.fetchCustomJWTAndWait(payload)
         recordLastARC(approovResult)
@@ -1329,9 +1385,6 @@ public class ApproovService {
             (approovTokenHeader, approovTokenPrefix, approovTraceIDHeader, approovStatusHeader)
         }
         if status == .success && !approovResult.token.isEmpty {
-            guard isHeaderCarriable(tokenPrefix) else {
-                throw ApproovRequestPathError.configuration("Approov header \(tokenHeader): invalid character in the token prefix")
-            }
             guard isHeaderCarriable(approovResult.token) else {
                 throw ApproovRequestPathError.sdkValue("token", header: tokenHeader)
             }

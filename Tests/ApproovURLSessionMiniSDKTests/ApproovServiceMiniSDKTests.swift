@@ -151,8 +151,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §2 (Supporting test)
     ///
     /// Verifies the Mini SDK returns a stable device ID for the test environment.
-    func testGetDeviceIDReturnsMiniSDKDeviceID() {
-        XCTAssertEqual(ApproovService.getDeviceID(), "daIvmEWBA2gvZny7a/RC/w==")
+    func testGetDeviceIDReturnsMiniSDKDeviceID() throws {
+        XCTAssertEqual(try ApproovService.getDeviceID(), "daIvmEWBA2gvZny7a/RC/w==")
     }
 
     /// §2 Protected Request Processing / Token Binding Hash
