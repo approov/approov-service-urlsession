@@ -19,6 +19,13 @@ import CommonCrypto
 import RawStructuredFieldValues
 import Foundation
 
+/// The names of the headers that the package set on a request, nil for each one that it did not set.
+struct ApproovAddedHeaders {
+    var token: String?
+    var status: String?
+    var traceID: String?
+}
+
 /**
  * ApproovMessageSigning adds the HTTP message signatures (RFC 9421) to a request, as the last change that
  * the package makes. It is internal: the app only turns signing on or off with
@@ -112,12 +119,12 @@ enum ApproovMessageSigning {
      *
      * @param provider is the component provider, whose request gets the Content-Digest header
      * @param tokenHeader is the header that carries the token
-     * @param changes is what the package changed on the request
+     * @param added is the names of the headers that the package set on the request
      * @param digestsBody is false if URLSession does not send the body of the request
      * @return the parameters
      */
     private static func signatureParameters(provider: ApproovURLSessionComponentProvider, tokenHeader: String,
-                                            changes: ApproovRequestMutations, digestsBody: Bool) -> SignatureParameters {
+                                            added: ApproovAddedHeaders, digestsBody: Bool) -> SignatureParameters {
         let parameters = SignatureParameters()
             .addComponentIdentifier(ApproovURLSessionComponentProvider.DC_METHOD)
             .addComponentIdentifier(ApproovURLSessionComponentProvider.DC_TARGET_URI)
@@ -126,8 +133,8 @@ enum ApproovMessageSigning {
         let currentTime = ApproovService.serverAdjustedTimeMS() / 1000
         parameters.setCreated(currentTime)
         parameters.setExpires(currentTime + EXPIRES_LIFETIME)
-        // a trace or status header of the app is not in the changes, so it is not covered
-        for header in [changes.getTraceIDHeaderKey(), changes.getStatusHeaderKey()] {
+        // a trace or status header of the app is not in these names, so it is not covered
+        for header in [added.traceID, added.status] {
             if let header {
                 parameters.addComponentIdentifier(header)
             }
@@ -170,17 +177,17 @@ enum ApproovMessageSigning {
      * request does not change.
      *
      * @param request is the request with the changes of the package
-     * @param changes is what the package changed on the request
+     * @param added is the names of the headers that the package set on the request
      * @param token is the token that the request carries, without its prefix
      * @param digestsBody is false if URLSession does not send the body of the request, as for an upload task
      * @return the signed request, or the same request if it is not signed
      */
-    static func sign(_ request: URLRequest, changes: ApproovRequestMutations, token: String, digestsBody: Bool) -> URLRequest {
-        guard let tokenHeader = changes.getTokenHeaderKey() else {
+    static func sign(_ request: URLRequest, added: ApproovAddedHeaders, token: String, digestsBody: Bool) -> URLRequest {
+        guard let tokenHeader = added.token else {
             return request
         }
         let provider = ApproovURLSessionComponentProvider(request: request)
-        let parameters = signatureParameters(provider: provider, tokenHeader: tokenHeader, changes: changes, digestsBody: digestsBody)
+        let parameters = signatureParameters(provider: provider, tokenHeader: tokenHeader, added: added, digestsBody: digestsBody)
 
         var signatures: [(String, Data)] = []
         var inputs: [(String, InnerList)] = []

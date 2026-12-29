@@ -152,7 +152,7 @@ final class Redirect400Tests: XCTestCase {
 
     // the network stack can write a value in another form, and the value of the package must still not go on
     func testAHeaderOfThePackageIsLeftOutWhateverItsValue() throws {
-        let protected = ApproovService.updateRequestWithApproov(request: try request(RedirectServer.api + "/a"), sessionConfig: nil).request
+        let protected = processed(try request(RedirectServer.api + "/a"), sessionConfig: nil).request
         let record = ApproovService.protectionRecord(of: protected)
         var follow = protected
         for name in added + ["Api-Key"] {

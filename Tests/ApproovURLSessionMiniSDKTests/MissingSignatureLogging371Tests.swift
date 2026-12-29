@@ -58,9 +58,9 @@ final class MissingSignatureLogging371Tests: XCTestCase {
     private func send(installMissing: Bool, accountMissing: Bool) throws -> URLRequest {
         ApproovMessageSigning.installSignatureForTesting = installMissing ? { _ in "not-base64" } : nil
         ApproovMessageSigning.accountSignatureForTesting = accountMissing ? { _ in "not-base64" } : nil
-        let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: try XCTUnwrap(URL(string: base + "/a"))),
+        let response = processed(URLRequest(url: try XCTUnwrap(URL(string: base + "/a"))),
                                                                sessionConfig: nil)
-        XCTAssertEqual(response.decision, .ShouldProceed, String(describing: response.error))
+        XCTAssertNil(response.error)
         return response.request
     }
 

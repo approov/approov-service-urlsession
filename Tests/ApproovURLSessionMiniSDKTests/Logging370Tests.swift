@@ -61,16 +61,16 @@ final class Logging370Tests: XCTestCase {
 
     func testOffWritesNothing() {
         ApproovService.addExclusionURLRegex(urlRegex: "[unclosed")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertTrue(written().isEmpty, "OFF wrote: \(written().map { $0.1 })")
     }
 
     func testLoggableTokenOnlyAtDebug() {
         ApproovService.setLoggingLevel(.info)
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(written(containing: "updateRequest").count, 0, "a per-request token line at INFO")
         ApproovService.setLoggingLevel(.debug)
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(written(containing: "updateRequest"), [.debug])
     }
 
@@ -79,10 +79,10 @@ final class Logging370Tests: XCTestCase {
         var request = URLRequest(url: targetURL)
         request.setValue("missing-key", forHTTPHeaderField: "Api-Key")
         ApproovService.setLoggingLevel(.info)
-        _ = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+        _ = processed(request, sessionConfig: nil)
         XCTAssertEqual(written(containing: "Api-Key").count, 0, "a substitution line at INFO")
         ApproovService.setLoggingLevel(.debug)
-        _ = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+        _ = processed(request, sessionConfig: nil)
         let substitution = written().filter { $0.1.contains("Api-Key") }
         XCTAssertEqual(substitution.map { $0.0 }, [.debug])
         XCTAssertTrue(substitution.first?.1.contains("ARC: \(ApproovService.getLastARC())") ?? false, "no ARC: \(substitution)")

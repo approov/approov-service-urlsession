@@ -351,15 +351,7 @@ public class ApproovURLSession: URLSession {
     public func dataTaskPublisherWithApproov(for request: URLRequest) -> AnyPublisher<URLSession.DataTaskPublisher.Output, Error> {
         return ApproovDataTaskPublisher(request: request, session: self).eraseToAnyPublisher()
     }
-    
-    /**
-     * Returns the publisher of dataTaskPublisherWithApproov(for:). Previous name of the method.
-     */
-    public func dataTaskPublisherApproov(for request: URLRequest) -> AnyPublisher<URLSession.DataTaskPublisher.Output, Error> {
-        return dataTaskPublisherWithApproov(for: request)
-    }
-    
-    
+
     // MARK: Managing the Session
     // does an action on each session in turn, and calls the handler where the last one does
     private func forEachSession(_ sessions: [URLSession], _ action: @escaping (URLSession, @escaping () -> Void) -> Void,

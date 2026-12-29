@@ -291,20 +291,16 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             let substitutesQuery = appURL != nil && next.url?.absoluteString == appURL?.absoluteString
             // the token fetch may take a while, so it is not made on the delegate queue
             DispatchQueue.global(qos: .userInitiated).async {
-                let update = ApproovService.updateRequestWithApproov(request: next, sessionConfig: session.configuration,
-                                                                     substitutesQuery: substitutesQuery,
-                                                                     digestsBody: !(task is URLSessionUploadTask),
-                                                                     isCancelled: { ApproovSessionTaskObserver.isCancelled(task) })
-                switch update.decision {
-                case .ShouldProceed:
-                    completionHandler(update.request)
-                case .ShouldIgnore:
-                    completionHandler(next)
-                default:
+                do {
+                    completionHandler(try ApproovService.process(next, sessionConfig: session.configuration,
+                                                                 substitutesQuery: substitutesQuery,
+                                                                 digestsBody: !(task is URLSessionUploadTask),
+                                                                 isCancelled: { ApproovSessionTaskObserver.isCancelled(task) }))
+                } catch {
                     // the redirect fails the request, which reports the error rather than its cancellation
                     // or the redirect response: a completion handler or async caller gets it in their place,
                     // on the session's delegate queue
-                    ApproovSessionTaskObserver.fail(task, with: update.error ?? URLError(.unknown))
+                    ApproovSessionTaskObserver.fail(task, with: error)
                     completionHandler(nil)
                     task.cancel()
                 }

@@ -20,8 +20,7 @@ import Foundation
 import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// The 3.7.0 common interface as an app sees it: the shared names, their 3.5.x aliases, and the
-/// reset that every initialize applies to them.
+/// The common interface as an app sees it: the shared names and their second names.
 final class PublicSurface370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
 
@@ -50,17 +49,6 @@ final class PublicSurface370Tests: XCTestCase {
         XCTAssertEqual(ApproovService.getTokenPrefix(), "")
     }
 
-    @available(*, deprecated)
-    func testDeprecatedHeaderAliasesSetTheSameState() {
-        ApproovService.setApproovHeader(header: "X-Token", prefix: "T ")
-        XCTAssertEqual(ApproovService.getTokenHeader(), "X-Token")
-        XCTAssertEqual(ApproovService.getTokenPrefix(), "T ")
-        XCTAssertEqual(ApproovService.getApproovTokenHeader(), "X-Token")
-        ApproovService.setApproovTraceIDHeader(header: "X-Trace")
-        XCTAssertEqual(ApproovService.getTraceIDHeader(), "X-Trace")
-        XCTAssertEqual(ApproovService.getApproovTraceIDHeader(), "X-Trace")
-    }
-
     func testTraceIDHeaderSharedNames() {
         XCTAssertEqual(ApproovService.getTraceIDHeader(), "Approov-TraceID")
         ApproovService.setTraceIDHeader(header: "X-Trace")
@@ -78,6 +66,7 @@ final class PublicSurface370Tests: XCTestCase {
 
     func testSetInstallAttributesNeedsProtection() throws {
         XCTAssertNoThrow(try ApproovService.setInstallAttributes("signed.install.attributes"))
+        XCTAssertNoThrow(try ApproovService.setInstallAttrsInToken("signed.install.attributes"))
         MockSDKAttesterProxyController.resetSdkForTesting()
         resetApproovServiceForTesting()
         try ApproovService.initialize(config: "", comment: nil)
@@ -85,6 +74,9 @@ final class PublicSurface370Tests: XCTestCase {
         XCTAssertFalse(ApproovService.isApproovProtectionEnabled())
         XCTAssertThrowsError(try ApproovService.setInstallAttributes("signed.install.attributes")) { error in
             XCTAssertEqual(error.localizedDescription, "setInstallAttributes: SDK not initialized")
+        }
+        XCTAssertThrowsError(try ApproovService.setInstallAttrsInToken("signed.install.attributes")) { error in
+            XCTAssertEqual(error.localizedDescription, "setInstallAttrsInToken: SDK not initialized")
         }
     }
 

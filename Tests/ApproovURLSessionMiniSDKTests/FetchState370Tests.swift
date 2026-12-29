@@ -59,7 +59,7 @@ final class FetchState370Tests: XCTestCase {
 
     func testGetLastARCIsTheRequestPathFetchARC() {
         nextFetch("fetchApproovToken", status: "SUCCESS", arc: "ARCREQUEST")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         let fetches = MockSDKAttesterProxyController.callLog()
         XCTAssertEqual(ApproovService.getLastARC(), "ARCREQUEST")
         XCTAssertEqual(MockSDKAttesterProxyController.callLog(), fetches, "getLastARC made a fetch")
@@ -67,7 +67,7 @@ final class FetchState370Tests: XCTestCase {
 
     func testGetLastARCFollowsTheMostRecentFetch() {
         nextFetch("fetchApproovToken", status: "SUCCESS", arc: "ARCFIRST")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         nextFetch("fetchApproovToken", status: "REJECTED", arc: "ARCREJECTED")
         XCTAssertThrowsError(try ApproovService.fetchToken(url: targetURL.absoluteString))
         XCTAssertEqual(ApproovService.getLastARC(), "ARCREJECTED", "a direct method's fetch is the most recent")
@@ -75,7 +75,7 @@ final class FetchState370Tests: XCTestCase {
 
     func testInitializeKeepsTheLastARC() throws {
         nextFetch("fetchApproovToken", status: "SUCCESS", arc: "ARCBEFORE")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(ApproovService.getLastARC(), "ARCBEFORE")
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
         XCTAssertEqual(ApproovService.getLastARC(), "ARCBEFORE")
@@ -83,9 +83,9 @@ final class FetchState370Tests: XCTestCase {
 
     func testAFailedFetchIsNotCached() {
         nextFetch("fetchApproovToken", status: "NO_NETWORK", arc: "ARCNONETWORK")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
-        let second = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
+        let second = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(tokenFetches(), 2, "the second request did not reach the SDK")
-        XCTAssertEqual(second.decision, .ShouldProceed, "the second request got the first request's failure")
+        XCTAssertNil(second.error, "the second request got the first request's failure")
     }
 }

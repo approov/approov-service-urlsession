@@ -71,22 +71,6 @@ public enum ApproovError: Error, LocalizedError {
     }
 }
 
-// possible results from an Approov request update
-public enum ApproovFetchDecision {
-    case ShouldProceed      // Proceed with request
-    case ShouldRetry        // User can retry request
-    case ShouldFail         // Request should not be made
-    case ShouldIgnore       // Do not process request
-}
-
-// result from adding Approov protection to a request
-public struct ApproovUpdateResponse {
-    public internal(set) var request: URLRequest
-    public internal(set) var decision: ApproovFetchDecision
-    public internal(set) var sdkMessage: String
-    public internal(set) var error: Error?
-}
-
 // Log level for controlling the verbosity of os_log output from the ApproovService
 public enum ApproovLogLevel: Int, Comparable {
     case off = 0
@@ -488,38 +472,6 @@ public class ApproovService {
     }
 
     /**
-     * Sets the Approov token header and prefix.
-     */
-    @available(*, deprecated, renamed: "setTokenHeader(header:prefix:)")
-    public static func setApproovHeader(header: String, prefix: String) {
-        setTokenHeader(header: header, prefix: prefix)
-    }
-
-    /**
-     * Gets the Approov token header.
-     */
-    @available(*, deprecated, renamed: "getTokenHeader()")
-    public static func getApproovTokenHeader() -> String {
-        return getTokenHeader()
-    }
-
-    /**
-     * Sets the Approov TraceID header, nil to disable it.
-     */
-    @available(*, deprecated, renamed: "setTraceIDHeader(header:)")
-    public static func setApproovTraceIDHeader(header: String?) {
-        setTraceIDHeader(header: header)
-    }
-
-    /**
-     * Gets the Approov TraceID header, nil if disabled.
-     */
-    @available(*, deprecated, renamed: "getTraceIDHeader()")
-    public static func getApproovTraceIDHeader() -> String? {
-        return getTraceIDHeader()
-    }
-
-    /**
      * Sets a binding header that must be present on all requests using the Approov service. A
      * header should be chosen whose value is unchanging for most requests (such as an
      * Authorization header). A hash of the header value is included in the issued Approov tokens
@@ -746,32 +698,6 @@ public class ApproovService {
     }
 
     /**
-     * Performs a precheck to determine if the app will pass attestation. This requires secure
-     * strings to be enabled for the account, although no strings need to be set up. This will
-     * likely require network access so may take some time to complete. It may throw an exception
-     * if the precheck fails or if there is some other problem. Exceptions could be due to
-     * a rejection (throws a ApproovError.rejectionError) type which might include additional
-     * information regarding the rejection reason. An ApproovError.networkingError exception should
-     * allow a retry operation to be performed and finally if some other error occurs an
-     * ApproovError.fetchStatusError is raised. Useful during development to check if the app will pass attestation.
-     *
-     * @throws ApproovError if there was a problem
-     */
-    public static func precheck() throws {
-        try requireProtection("precheck")
-        // try to fetch a non-existent secure string in order to check for a rejection
-        let approovResults = Approov.fetchSecureStringAndWait("precheck-dummy-key", nil)
-        processFetch(approovResults)
-        if approovResults.status == ApproovTokenFetchStatus.unknownKey {
-            log(.debug, "ApproovService: precheck: success")
-        } else {
-            log(.debug, "ApproovService: precheck: \(statusName(approovResults.status))")
-        }
-
-        try checkFetch(approovResults, call: "precheck", allowsUnknownKey: true)
-    }
-
-    /**
      * Gets the device ID used by Approov to identify the particular device that the SDK is running on. Note
      * that different Approov apps on the same device will return a different ID. Moreover, the ID may be
      * changed by an uninstall and reinstall of the app.
@@ -815,6 +741,18 @@ public class ApproovService {
     public static func setInstallAttributes(_ attrs: String) throws {
         try requireProtection("setInstallAttributes")
         log(.debug, "ApproovService: setInstallAttributes")
+        Approov.setInstallAttrsInToken(attrs)
+    }
+
+    /**
+     * Sets the install attributes for this app installation, as setInstallAttributes does.
+     *
+     * @param attrs is the signed JWT holding the new install attributes
+     * @throws ApproovError if Approov protection is not enabled
+     */
+    public static func setInstallAttrsInToken(_ attrs: String) throws {
+        try requireProtection("setInstallAttrsInToken")
+        log(.debug, "ApproovService: setInstallAttrsInToken")
         Approov.setInstallAttrsInToken(attrs)
     }
 
@@ -1234,57 +1172,38 @@ public class ApproovService {
     }
 
     /**
-     * Convenience function fetching the Approov token and updating the request with it. This will also
-     * perform header or query parameter substitutions to include protected secrets.
+     * Processes a request: adds the token and the other headers of the package, substitutes the secure
+     * strings and signs the result. A request that the package does not process comes back as it is.
      *
-     * @param request is the original request to be made
+     * @param request is the request to send
      * @param sessionConfig is any URLSessionConfiguration whose httpAdditionalHeaders are consulted for token binding and header substitution lookups (these headers are not merged into the returned request)
-     * @return ApproovUpdateResponse providing an updated request, plus any error and status
+     * @param substitutesQuery is false for a redirect to a URL that the app did not write, whose query is not substituted
+     * @param digestsBody is false for an upload task, which does not send the body of its request
+     * @param isCancelled tells, after each fetch, if the app cancelled the request, which then fails with URLError.cancelled
+     * @return the request to send
+     * @throws Error if the request must not be sent
      */
-    public static func updateRequestWithApproov(request: URLRequest, sessionConfig: URLSessionConfiguration?) -> ApproovUpdateResponse {
-        return updateRequestWithApproov(request: request, sessionConfig: sessionConfig, substitutesQuery: true)
-    }
-
-    /**
-     * Updates a request with Approov as the public form does. Query parameters are substituted only if
-     * substitutesQuery is true. A redirect follow-up sets it false for a URL the server chose. An upload
-     * task sets digestsBody false, because it does not send the body of its request.
-     * After each fetch, isCancelled tells if the app cancelled the request, which then fails with
-     * URLError.cancelled.
-     */
-    static func updateRequestWithApproov(request: URLRequest, sessionConfig: URLSessionConfiguration?,
-                                         substitutesQuery: Bool = true, digestsBody: Bool = true,
-                                         isCancelled: () -> Bool = { false }) -> ApproovUpdateResponse {
-        // a request the package already protected, sent again, is first put back as the app wrote it, so
-        // that a substituted secret is never looked up as a key and nothing is added twice
-        let request = stripProtection(request)
-        var response = ApproovUpdateResponse(request: request, decision: .ShouldIgnore, sdkMessage: "", error: nil)
+    static func process(_ request: URLRequest, sessionConfig: URLSessionConfiguration?,
+                        substitutesQuery: Bool = true, digestsBody: Bool = true,
+                        isCancelled: () -> Bool = { false }) throws -> URLRequest {
         guard let url = request.url else {
             log(.info, "ApproovService: no url provided")
-            return response
+            return request
         }
+        // a request the package already protected, sent again, is first put back as the app wrote it, so
+        // that a substituted secret is never looked up as a key and nothing is added twice
+        let written = stripProtection(request)
+        let writtenURL = written.url ?? url
         if !isApproovEnabled() {
-            log(.debug, "ApproovService: Approov unavailable, forwarding: \(url.host ?? "")")
-            return response
+            log(.debug, "ApproovService: Approov unavailable, forwarding: \(writtenURL.host ?? "")")
+            return request
         }
-        if isExcluded(url) {
-            log(.debug, "ApproovService: excluded, forwarding: \(url.host ?? "")")
-            return response
+        if isExcluded(writtenURL) {
+            log(.debug, "ApproovService: excluded, forwarding: \(writtenURL.host ?? "")")
+            return request
         }
-        do {
-            response.request = try protect(request, url: url, sessionConfig: sessionConfig,
-                                           substitutesQuery: substitutesQuery, digestsBody: digestsBody, isCancelled: isCancelled,
-                                           sdkMessage: &response.sdkMessage)
-            response.decision = .ShouldProceed
-        } catch {
-            response.error = error
-            if case .networkingError? = error as? ApproovError {
-                response.decision = .ShouldRetry
-            } else {
-                response.decision = .ShouldFail
-            }
-        }
-        return response
+        return try protect(written, url: writtenURL, sessionConfig: sessionConfig, substitutesQuery: substitutesQuery,
+                           digestsBody: digestsBody, isCancelled: isCancelled)
     }
 
     // tells if a URL matches an exclusion of the app
@@ -1331,13 +1250,12 @@ public class ApproovService {
      * @param substitutesQuery is true if query parameters are substituted
      * @param digestsBody is false for an upload task, which does not send the body of its request
      * @param isCancelled tells if the app cancelled the request
-     * @param sdkMessage receives the text of the SDK for the token fetch status
      * @return the request to send
      * @throws Error if the request must not be sent
      */
     private static func protect(_ request: URLRequest, url: URL, sessionConfig: URLSessionConfiguration?,
                                 substitutesQuery: Bool, digestsBody: Bool,
-                                isCancelled: () -> Bool, sdkMessage: inout String) throws -> URLRequest {
+                                isCancelled: () -> Bool) throws -> URLRequest {
         let hostname = hostnameFromURL(url: url)
 
         // get all of the headers including those from the session configuration
@@ -1368,7 +1286,6 @@ public class ApproovService {
         processFetch(approovResult, isTokenFetch: true)
         log(.debug, "ApproovService: updateRequest \(hostname): \(approovResult.loggableToken())")
         let status = approovResult.status
-        sdkMessage = Approov.string(from: status)
         try checkCancellation(isCancelled, host: hostname)
 
         // a failure status says nothing about the host, so there the pin set decides
@@ -1386,7 +1303,7 @@ public class ApproovService {
         }
 
         var updated = request
-        let changes = ApproovRequestMutations()
+        var added = ApproovAddedHeaders()
         let (tokenHeader, tokenPrefix, traceHeader, statusHeader) = stateQueue.sync {
             (approovTokenHeader, approovTokenPrefix, approovTraceIDHeader, approovStatusHeader)
         }
@@ -1395,12 +1312,12 @@ public class ApproovService {
                 throw ApproovRequestPathError.sdkValue("token", header: tokenHeader)
             }
             updated.setValue(tokenPrefix + approovResult.token, forHTTPHeaderField: tokenHeader)
-            changes.setTokenHeaderKey(tokenHeader)
+            added.token = tokenHeader
         }
         if status != .unprotectedURL {
             if let statusHeader, !statusHeader.isEmpty {
                 updated.setValue(statusName(status), forHTTPHeaderField: statusHeader)
-                changes.setStatusHeaderKey(statusHeader)
+                added.status = statusHeader
             }
             let traceID = approovResult.traceID
             if let traceHeader, !traceHeader.isEmpty, !traceID.isEmpty {
@@ -1408,7 +1325,7 @@ public class ApproovService {
                     throw ApproovRequestPathError.sdkValue("trace ID", header: traceHeader)
                 }
                 updated.setValue(traceID, forHTTPHeaderField: traceHeader)
-                changes.setTraceIDHeaderKey(traceHeader)
+                added.traceID = traceHeader
             }
         }
 
@@ -1416,10 +1333,10 @@ public class ApproovService {
         // the secure strings come after the headers above, so one can replace a header of the same name
         if carriesSecureStrings {
             let checkCancelled = { try checkCancellation(isCancelled, host: hostname) }
-            try substituteHeaders(&updated, headers: allHeaders, changes: changes, outcomes: &placeholders,
+            try substituteHeaders(&updated, headers: allHeaders, outcomes: &placeholders,
                                   checkCancelled: checkCancelled)
             if substitutesQuery {
-                try substituteQueryParams(&updated, changes: changes, outcomes: &placeholders,
+                try substituteQueryParams(&updated, outcomes: &placeholders,
                                           checkCancelled: checkCancelled)
             }
         } else {
@@ -1442,7 +1359,7 @@ public class ApproovService {
         }
 
         if isSigning {
-            updated = ApproovMessageSigning.sign(updated, changes: changes, token: approovResult.token, digestsBody: digestsBody)
+            updated = ApproovMessageSigning.sign(updated, added: added, token: approovResult.token, digestsBody: digestsBody)
         }
         return recordingProtection(of: request, in: updated)
     }
@@ -1540,10 +1457,8 @@ public class ApproovService {
      * returns SUCCESS changes a header, and only if a header can carry the value.
      */
     private static func substituteHeaders(_ request: inout URLRequest, headers: [String: String],
-                                          changes: ApproovRequestMutations,
                                           outcomes: inout [ApproovPlaceholderOutcome],
                                           checkCancelled: () throws -> Void) throws {
-        var substituted: [String] = []
         for (header, prefix) in getSubstitutionHeaders() {
             guard let value = headerValue(header, in: headers), value.hasPrefix(prefix) else {
                 continue
@@ -1562,10 +1477,6 @@ public class ApproovService {
                 continue
             }
             request.setValue(prefix + secret, forHTTPHeaderField: header)
-            substituted.append(header)
-        }
-        if !substituted.isEmpty {
-            changes.setSubstitutionHeaderKeys(substituted)
         }
     }
 
@@ -1618,7 +1529,7 @@ public class ApproovService {
      * unchanged: the candidate URL must parse and give the value back, as written or percent-decoded, in
      * the same place. The name is matched as a literal string, and nothing else in the URL is changed.
      */
-    private static func substituteQueryParams(_ request: inout URLRequest, changes: ApproovRequestMutations,
+    private static func substituteQueryParams(_ request: inout URLRequest,
                                               outcomes: inout [ApproovPlaceholderOutcome],
                                               checkCancelled: () throws -> Void) throws {
         guard let original = request.url?.absoluteString else {
@@ -1626,7 +1537,6 @@ public class ApproovService {
         }
         var remaining = getSubstitutionQueryParams()
         var urlString = original
-        var substituted: [String] = []
         // a value is only used if the number of occurrences stays the same, so the positions stay valid
         for position in queryOccurrences(in: original).indices {
             let occurrences = queryOccurrences(in: urlString)
@@ -1652,11 +1562,9 @@ public class ApproovService {
                 continue
             }
             urlString = carried
-            substituted.append(occurrence.name)
         }
         if urlString != original, let url = URL(string: urlString) {
             request.url = url
-            changes.setSubstitutionQueryParamResults(originalURL: original, substitutionQueryParamKeys: substituted)
         }
     }
 
@@ -1690,17 +1598,7 @@ public class ApproovService {
      * check ApproovService.isApproovEnabled() before calling signRequest.
      */
     public static func signRequest(_ request: URLRequest, sessionConfig: URLSessionConfiguration? = nil) throws -> URLRequest {
-        let response = updateRequestWithApproov(request: request, sessionConfig: sessionConfig)
-        switch response.decision {
-        case .ShouldProceed:
-            return response.request
-        case .ShouldIgnore:
-            return request
-        case .ShouldRetry:
-            throw response.error ?? URLError(.unknown)
-        case .ShouldFail:
-            throw response.error ?? URLError(.unknown)
-        }
+        return try process(request, sessionConfig: sessionConfig)
     }
 
     static func resetForTesting() {

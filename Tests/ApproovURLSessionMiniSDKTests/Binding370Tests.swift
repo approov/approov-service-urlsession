@@ -76,7 +76,7 @@ final class Binding370Tests: XCTestCase {
             var tokens = [String?](repeating: nil, count: count)
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: count) { index in
-                let response = ApproovService.updateRequestWithApproov(request: requests[index], sessionConfig: nil)
+                let response = processed(requests[index], sessionConfig: nil)
                 let token = response.request.value(forHTTPHeaderField: "Approov-Token")
                 lock.lock()
                 tokens[index] = token
@@ -96,7 +96,7 @@ final class Binding370Tests: XCTestCase {
 
     func testTheBindingHeaderIsFoundWithoutRegardToCase() throws {
         ApproovService.setBindingHeader(header: "authorization")
-        let response = ApproovService.updateRequestWithApproov(request: try bound("Bearer mixed-case"), sessionConfig: nil)
+        let response = processed(try bound("Bearer mixed-case"), sessionConfig: nil)
         let token = try XCTUnwrap(response.request.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertEqual(claims(token)?["pay"] as? String, pay("Bearer mixed-case"))
         XCTAssertEqual(MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("setDataHashInToken:") },
@@ -108,7 +108,7 @@ final class Binding370Tests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpAdditionalHeaders = ["x-session-binding": "session-value"]
         let request = URLRequest(url: try XCTUnwrap(URL(string: base + "/binding")))
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: configuration)
+        let response = processed(request, sessionConfig: configuration)
         let token = try XCTUnwrap(response.request.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertEqual(claims(token)?["pay"] as? String, pay("session-value"))
     }
@@ -129,11 +129,11 @@ final class Binding370Tests: XCTestCase {
         var boundFinished = false
         let state = NSLock()
         DispatchQueue.global().async {
-            _ = ApproovService.updateRequestWithApproov(request: unboundRequest, sessionConfig: nil)
+            _ = processed(unboundRequest, sessionConfig: nil)
             unbound.fulfill()
         }
         DispatchQueue.global().async {
-            _ = ApproovService.updateRequestWithApproov(request: boundRequest, sessionConfig: nil)
+            _ = processed(boundRequest, sessionConfig: nil)
             state.lock()
             boundFinished = true
             state.unlock()

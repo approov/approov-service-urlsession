@@ -29,6 +29,23 @@ func resetApproovServiceForTesting() {
     ApproovService.resetForTesting()
 }
 
+// what the processing of a request gave: the request to send, or the error that it fails with and the
+// request as it was
+struct ProcessedRequest {
+    let request: URLRequest
+    let error: Error?
+}
+
+func processed(_ request: URLRequest, sessionConfig: URLSessionConfiguration?,
+               isCancelled: () -> Bool = { false }) -> ProcessedRequest {
+    do {
+        return ProcessedRequest(request: try ApproovService.process(request, sessionConfig: sessionConfig, isCancelled: isCancelled),
+                                error: nil)
+    } catch {
+        return ProcessedRequest(request: request, error: error)
+    }
+}
+
 // A server in the process for the hosts below. It records each request, and redirects it while there is a
 // location left, else it answers.
 final class RedirectServer: URLProtocol {

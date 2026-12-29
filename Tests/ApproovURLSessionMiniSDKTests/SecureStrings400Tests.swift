@@ -59,7 +59,7 @@ final class SecureStrings400Tests: XCTestCase {
     private func send(_ query: String = "", header: String = "Api-Key", value: String? = nil) throws -> URLRequest {
         var request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a" + query)))
         request.setValue(value, forHTTPHeaderField: header)
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+        let response = processed(request, sessionConfig: nil)
         XCTAssertNil(response.error)
         return response.request
     }
@@ -113,7 +113,7 @@ final class SecureStrings400Tests: XCTestCase {
         var request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a")))
         request.addValue("own-key", forHTTPHeaderField: "Api-Key")
         request.addValue("own-key", forHTTPHeaderField: "Api-Key")
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+        let response = processed(request, sessionConfig: nil)
         XCTAssertEqual(response.request.value(forHTTPHeaderField: "Api-Key"), "own-key,own-key")
         XCTAssertEqual(lookups(), [])
     }

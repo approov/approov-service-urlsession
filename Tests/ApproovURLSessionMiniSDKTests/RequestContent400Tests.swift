@@ -56,8 +56,8 @@ final class RequestContent400Tests: XCTestCase {
         return request
     }
 
-    private func update(_ request: URLRequest, isCancelled: @escaping () -> Bool = { false }) -> ApproovUpdateResponse {
-        return ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil, isCancelled: isCancelled)
+    private func update(_ request: URLRequest, isCancelled: @escaping () -> Bool = { false }) -> ProcessedRequest {
+        return processed(request, sessionConfig: nil, isCancelled: isCancelled)
     }
 
     private func fetches(_ prefix: String) -> [String] {

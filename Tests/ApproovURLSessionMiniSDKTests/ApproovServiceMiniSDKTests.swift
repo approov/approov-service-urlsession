@@ -137,14 +137,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     // MARK: - §2 Request Processing & Token Behaviors
 
-    /// §2 Precheck Evaluation
-    ///
-    /// A call to precheck() should trigger a secure string fetch and evaluate
-    /// UNKNOWN_KEY as a success path.
-    func testPrecheckTreatsUnknownKeyAsSuccess() throws {
-        XCTAssertNoThrow(try ApproovService.precheck())
-    }
-
     /// §2 (Supporting test)
     ///
     /// Verifies the Mini SDK returns a stable device ID for the test environment.
@@ -314,7 +306,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     ///
     /// signRequest() should return a protected request that can be handed to an
     /// HTTP transport that owns its own URLSession. This mirrors
-    /// updateRequestWithApproov's token, substitution, binding, and message
+    /// ApproovURLSession's token, substitution, binding, and message
     /// signing behavior without using ApproovURLSession for the final request.
     func testSignRequestAddsTokenSubstitutionsBindingHashAndSignatureHeaders() throws {
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
@@ -1704,18 +1696,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     private func sha256Base64(_ value: String) -> String {
         Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
-    }
-
-    private func assertDecision(_ decision: ApproovFetchDecision, is expected: ApproovFetchDecision, file: StaticString = #filePath, line: UInt = #line) {
-        switch (decision, expected) {
-        case (.ShouldProceed, .ShouldProceed),
-             (.ShouldRetry, .ShouldRetry),
-             (.ShouldFail, .ShouldFail),
-             (.ShouldIgnore, .ShouldIgnore):
-            return
-        default:
-            XCTFail("Expected decision \(expected), got \(decision)", file: file, line: line)
-        }
     }
 }
 

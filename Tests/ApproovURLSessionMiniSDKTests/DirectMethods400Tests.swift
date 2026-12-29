@@ -240,7 +240,7 @@ final class DirectMethods400Tests: XCTestCase {
         MockSDKAttesterProxyController.clearCallLog()
         var request = URLRequest(url: try XCTUnwrap(URL(string: (ProcessInfo.processInfo.environment["TESTING_REPLY_URL"] ?? "") + "/a")))
         request.setValue("Bearer bound", forHTTPHeaderField: "Authorization")
-        _ = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+        _ = processed(request, sessionConfig: nil)
         XCTAssertEqual(MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("setDataHashInToken:") },
                        ["setDataHashInToken:Bearer bound"])
     }

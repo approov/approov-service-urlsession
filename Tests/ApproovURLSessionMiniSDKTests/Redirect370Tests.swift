@@ -230,10 +230,10 @@ final class Redirect370Tests: XCTestCase {
     func testARequestSentAgainIsStrippedAndProtectedAfresh() throws {
         var request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a")))
         request.setValue("own-key", forHTTPHeaderField: "Api-Key")
-        let first = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+        let first = processed(request, sessionConfig: nil)
         XCTAssertEqual(first.request.value(forHTTPHeaderField: "Api-Key"), "secret-value")
         MockSDKAttesterProxyController.clearCallLog()
-        let again = ApproovService.updateRequestWithApproov(request: first.request, sessionConfig: nil)
+        let again = processed(first.request, sessionConfig: nil)
         XCTAssertEqual(again.request.value(forHTTPHeaderField: "Api-Key"), "secret-value")
         XCTAssertEqual(MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchSecureStringAndWait:") },
                        ["fetchSecureStringAndWait:own-key"], "the secret was looked up as a key")
@@ -243,7 +243,7 @@ final class Redirect370Tests: XCTestCase {
     func testAHeaderTheAppChangedIsKept() throws {
         var request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a")))
         request.setValue("own-key", forHTTPHeaderField: "Api-Key")
-        var protected = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil).request
+        var protected = processed(request, sessionConfig: nil).request
         protected.setValue("another-key", forHTTPHeaderField: "Api-Key")
         let stripped = ApproovService.stripProtection(protected)
         XCTAssertEqual(stripped.value(forHTTPHeaderField: "Api-Key"), "another-key")
@@ -254,7 +254,7 @@ final class Redirect370Tests: XCTestCase {
     func testASubstitutedQueryIsRestoredOnlyOnTheSameURL() throws {
         ApproovService.addSubstitutionQueryParam(key: "k")
         let request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a?k=own-key")))
-        let protected = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil).request
+        let protected = processed(request, sessionConfig: nil).request
         XCTAssertEqual(protected.url?.absoluteString, base + "/a?k=secret-value")
         XCTAssertEqual(ApproovService.stripProtection(protected).url?.absoluteString, base + "/a?k=own-key")
         var moved = protected

@@ -199,7 +199,7 @@ final class RequestDecider400Tests: XCTestCase {
 
     func testARequestCancelledWhileTheAppDecidesStops() throws {
         let outcomes = record()
-        let response = ApproovService.updateRequestWithApproov(request: try request(base + "/a"), sessionConfig: nil,
+        let response = processed(try request(base + "/a"), sessionConfig: nil,
                                                                isCancelled: { !outcomes.all.isEmpty })
         XCTAssertEqual((response.error as? URLError)?.code, .cancelled)
     }

@@ -42,12 +42,18 @@ Entries marked **Breaking** need a change in your app or your backend.
 - `setRequestDecider(_:)` sets a function that decides, for each request, if it goes ahead. The function gets the host, the token fetch status, the ARC and the status of each secure string that the package looked up.
 - `setMessageSigningEnabled(_:)` turns message signing on or off, and `isMessageSigningEnabled()` returns the setting.
 - `ApproovError.tokenFetchStatus` returns the fetch status that caused the error, or `nil`.
+- `setInstallAttrsInToken(_:)` is a second name for `setInstallAttributes(_:)`.
 - `setStatusHeader(header:)` and `getStatusHeader()`. The `Approov-Status` header carries the name of the token fetch status, such as `NO_NETWORK`. `nil` turns it off.
 
 ### Removed
 - **Breaking:** `ApproovServiceMutator`, its standard implementations, `setServiceMutator` and `getServiceMutator`. Use `setRequestDecider(_:)` to stop a request. Use `addExclusionURLRegex(urlRegex:)` to leave a request unprocessed.
 - **Breaking:** `ApproovDefaultMessageSigning`, `SignatureParametersFactory`, `SignatureParameters`, `getMessageSignature`, `getAccountMessageSignature` and `getInstallMessageSignature`. The package signs requests itself.
 - **Breaking:** `setUseApproovStatusIfNoToken` and `getUseApproovStatusIfNoToken`. The status header carries the status.
+- **Breaking:** `precheck`. Use `fetchToken(url:)` or `fetchSecureString(key:newDef:)`, which throw with the status.
+- **Breaking:** `updateRequestWithApproov`, `ApproovUpdateResponse` and `ApproovFetchDecision`. Use `signRequest(_:sessionConfig:)`, which returns the request or throws.
+- **Breaking:** `setApproovHeader`, `getApproovTokenHeader`, `setApproovTraceIDHeader` and `getApproovTraceIDHeader`. Use `setTokenHeader`, `getTokenHeader`, `setTraceIDHeader` and `getTraceIDHeader`.
+- **Breaking:** `dataTaskPublisherApproov(for:)`. Use `dataTaskPublisherWithApproov(for:)`.
+- **Breaking:** `ApproovRequestMutations` and `ApproovSessionTaskObserver`, with its `enableLogging`. For the log lines of each task, use `setLoggingLevel(.debug)`.
 
 ## [3.7.2] - YYYY-MM-DD
 

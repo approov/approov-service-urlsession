@@ -73,7 +73,7 @@ final class ApproovTaskCompletionGate<Value>: ApproovTaskCompletionHandling, @un
 // Approov protection in an asynchronous thread. The actual networking task can then be resumed with the Approov protection. This
 // mechanism avoids any networking operations being executed in the context of the original calling thread, since this might
 // legitimately be from the main UI thread.
-public class ApproovSessionTaskObserver: NSObject {
+class ApproovSessionTaskObserver: NSObject {
     /// Everything needed to process one task. Held by the task itself as an associated
     /// object, so its lifetime is exactly the task's: it cannot outlive the task, and a
     /// later task allocated at the same address cannot inherit it.
@@ -149,23 +149,6 @@ public class ApproovSessionTaskObserver: NSObject {
         return failure
     }
 
-    private static let loggingQueue = DispatchQueue(label: "io.approov.ApproovService.loggingQueue", qos: .userInitiated)
-    private static var _enableLogging: Bool = false
-
-    // whether the task lines are written, as enableLogging without its deprecation
-    private static var taskLinesEnabled: Bool {
-        return loggingQueue.sync { _enableLogging }
-    }
-    @available(*, deprecated, message: "Use ApproovService.setLoggingLevel(.debug). The task lines are written at debug level, so this switch no longer raises them above the level.")
-    public static var enableLogging: Bool {
-        get {
-            return loggingQueue.sync { _enableLogging }
-        }
-        set {
-            loggingQueue.sync { _enableLogging = newValue }
-        }
-    }
-
     private let TAG = "ApproovSession: "
 
     // Registrations live on the task objects themselves (see TaskRegistration). This lock
@@ -228,14 +211,12 @@ public class ApproovSessionTaskObserver: NSObject {
             objc_setAssociatedObject(observedTask, &ApproovSessionTaskObserver.completionKey, completionHandler,
                                      .OBJC_ASSOCIATION_RETAIN)
         }
-        if ApproovSessionTaskObserver.taskLinesEnabled {
-            logMessage(
-                line: String(#line),
-                taskId: observedTask.taskIdentifier,
-                property: "registration",
-                value: String(describing: ObjectIdentifier(observedTask))
-            )
-        }
+        logMessage(
+            line: String(#line),
+            taskId: observedTask.taskIdentifier,
+            property: "registration",
+            value: String(describing: ObjectIdentifier(observedTask))
+        )
     }
 
     /// Testing hook: reports whether a task still carries a registration, and which session
@@ -342,14 +323,12 @@ public class ApproovSessionTaskObserver: NSObject {
     /// resume while the request is processed is held, and the registration is kept on the task until
     /// the layer has finished with it.
     private func handleStateChange(of task: URLSessionTask, newState: URLSessionTask.State) {
-        if ApproovSessionTaskObserver.taskLinesEnabled {
-            logMessage(
-                line: String(#line),
-                taskId: task.taskIdentifier,
-                property: "task.state",
-                value: String(describing: task.state)
-            )
-        }
+        logMessage(
+            line: String(#line),
+            taskId: task.taskIdentifier,
+            property: "task.state",
+            value: String(describing: task.state)
+        )
 
         registrationsLock.lock()
         guard let registration = objc_getAssociatedObject(
@@ -411,25 +390,18 @@ public class ApproovSessionTaskObserver: NSObject {
                 return
             }
 
-            let updateResponse = ApproovService.updateRequestWithApproov(
-                request: currentRequest,
-                sessionConfig: registration.sessionConfig,
-                digestsBody: !(task is URLSessionUploadTask),
-                isCancelled: { ApproovSessionTaskObserver.isCancelled(task) }
-            )
-
-            switch updateResponse.decision {
-            case .ShouldProceed:
-                ApproovSessionTaskObserver.update(task, from: currentRequest, to: updateResponse.request)
+            do {
+                let protected = try ApproovService.process(
+                    currentRequest,
+                    sessionConfig: registration.sessionConfig,
+                    digestsBody: !(task is URLSessionUploadTask),
+                    isCancelled: { ApproovSessionTaskObserver.isCancelled(task) }
+                )
+                ApproovSessionTaskObserver.update(task, from: currentRequest, to: protected)
                 // finished once the request is updated, so a resume held meanwhile sends the protected request
                 self.finish(task, registration)
                 self.resumeIfSuspended(task)
-
-            case .ShouldIgnore:
-                self.finish(task, registration)
-                self.resumeIfSuspended(task)
-
-            default:
+            } catch {
                 // finished after the task is cancelled, so that a resume held meanwhile cannot start it
                 defer { self.finish(task, registration) }
                 // marked failed first, so that a resume held from now on leaves the task suspended
@@ -443,7 +415,6 @@ public class ApproovSessionTaskObserver: NSObject {
                 }
                 // the request fails alone: the session stays valid, and the task's completion reports the
                 // error rather than the cancellation that stops it
-                let error = updateResponse.error ?? URLError(.unknown)
                 ApproovSessionTaskObserver.recordFailure(error, on: task)
                 // the completion handler gets the error when URLSession completes the cancelled task, on
                 // the session's delegate queue, in place of the cancellation
