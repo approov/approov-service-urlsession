@@ -37,7 +37,6 @@ final class StatusNames370Tests: XCTestCase {
     }
 
     override func tearDown() {
-        ApproovService.setServiceMutator(nil)
         MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
@@ -62,25 +61,6 @@ final class StatusNames370Tests: XCTestCase {
         }
     }
 
-    func testATokenFailureNamesTheStatus() {
-        ApproovService.setServiceMutator(.CLOSE_FAILURE)
-        nextTokenFetch("NO_NETWORK")
-        let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
-        XCTAssertEqual(response.error?.localizedDescription, "Approov token fetch for \(targetURL.absoluteString): NO_NETWORK")
-    }
-
-    func testTheTokenFailureShowsTheURLWithoutUserInfoQueryOrFragment() throws {
-        ApproovService.setServiceMutator(.CLOSE_FAILURE)
-        let host = try XCTUnwrap(targetURL.host)
-        let url = try XCTUnwrap(URL(string: "https://user:password@\(host):8443/v1/items?api_key=query-secret#part"))
-        nextTokenFetch("NO_NETWORK")
-        let network = ApproovService.updateRequestWithApproov(request: URLRequest(url: url), sessionConfig: nil)
-        XCTAssertEqual(network.error?.localizedDescription, "Approov token fetch for https://\(host):8443/v1/items: NO_NETWORK")
-        nextTokenFetch("REJECTED")
-        let rejected = ApproovService.updateRequestWithApproov(request: URLRequest(url: url), sessionConfig: nil)
-        XCTAssertEqual(rejected.error?.localizedDescription, "Approov token fetch for https://\(host):8443/v1/items: REJECTED")
-    }
-
     func testTheLoggableURLKeepsOnlySchemeHostPortAndPath() {
         XCTAssertEqual(ApproovService.loggableURL("https://u:p@Example.com:443/a/b?k=v#f"), "https://Example.com/a/b")
         XCTAssertEqual(ApproovService.loggableURL("http://example.com:8080/a%20b?k=v"), "http://example.com:8080/a%20b")
@@ -92,7 +72,7 @@ final class StatusNames370Tests: XCTestCase {
     func testADirectMethodFailureNamesTheStatus() {
         nextTokenFetch("POOR_NETWORK")
         XCTAssertThrowsError(try ApproovService.fetchToken(url: targetURL.absoluteString)) { error in
-            XCTAssertEqual(error.localizedDescription, "fetchToken network error: POOR_NETWORK")
+            XCTAssertEqual(error.localizedDescription, "fetchToken: POOR_NETWORK")
         }
     }
 }

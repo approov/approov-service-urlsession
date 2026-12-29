@@ -26,7 +26,7 @@ import os.log
  * message signatures to HTTP requests based on specified parameters and
  * algorithms.
  */
-public class ApproovDefaultMessageSigning: ApproovServiceMutator, CustomStringConvertible {
+public class ApproovDefaultMessageSigning {
 
     /**
      * Constant for the SHA-256 digest algorithm (used for body digests).
@@ -61,117 +61,23 @@ public class ApproovDefaultMessageSigning: ApproovServiceMutator, CustomStringCo
     private var installMessageSignatureProviderForTesting: ((String) -> String?)?
     private var accountMessageSignatureProviderForTesting: ((String) -> String?)?
 
-    // the mutator that makes the decisions, or nil for the ALWAYS_PROCEED decisions of init()
-    private let decisions: ApproovServiceMutator?
-
     /**
      * Initializer
      */
     public init() {
         hostFactories = [:]
-        decisions = nil
     }
 
     /**
-     * Creates a signer that makes the decisions of another mutator and signs the requests that mutator
-     * processed. Every decision hook is passed to the given mutator, and the request its
-     * handleInterceptorProcessedRequest returns is then signed, so a change it makes is covered by the
-     * signature. Apps use combined(decisions:).
+     * Gets a new signer that adds both the install and the account signature to every request that carries
+     * the token of the package. A signature that cannot be produced is left out, and the request goes ahead
+     * with the other one, or unsigned.
      *
-     * @param decisions is the mutator that makes the decisions, a standard one or your own
-     */
-    internal init(decisions: ApproovServiceMutator) {
-        hostFactories = [:]
-        if let signer = decisions as? ApproovDefaultMessageSigning {
-            // a signer as the decisions would sign every request twice, so only its decisions are kept
-            ApproovService.log(.warning, "ApproovService: combined(decisions:) was given a signer, so only its decisions are used")
-            self.decisions = signer.decisions
-        } else {
-            self.decisions = decisions
-        }
-    }
-
-    /**
-     * Gets a new message signing service mutator that adds both the install and the account signature to
-     * every request carrying the Approov token header, and makes the decisions of the given mutator, such as
-     * .CLOSE_FAILURE, .ALWAYS_PROCEED or your own. A signature that cannot be produced is left out and the
-     * request goes ahead with the other one, or unsigned. Install it with ApproovService.setServiceMutator.
-     * Pass a mutator that does not sign: if decisions is itself an ApproovDefaultMessageSigning, only its
-     * decisions are used, and a mutator of your own that calls another signer gets the request signed twice.
-     *
-     * @param decisions is the mutator whose decisions are to be made
      * @return a new signer with the default factory set to sign with both signatures
      */
-    public static func combined(decisions: ApproovServiceMutator) -> ApproovDefaultMessageSigning {
-        return ApproovDefaultMessageSigning(decisions: decisions)
+    static func combined() -> ApproovDefaultMessageSigning {
+        return ApproovDefaultMessageSigning()
             .setDefaultFactory(generateDefaultSignatureParametersFactory().setUseInstallAndAccountMessageSigning())
-    }
-
-    /**
-     * Gets a new message signing service mutator that adds both the install and the account signature to
-     * every request carrying the Approov token header, and makes the .DEFAULT decisions.
-     *
-     * @return a new signer with the default factory set to sign with both signatures
-     */
-    public static func combined() -> ApproovDefaultMessageSigning {
-        return combined(decisions: .DEFAULT)
-    }
-
-    // the mutator that makes the decisions, ALWAYS_PROCEED if none was given
-    private var decider: ApproovServiceMutator {
-        return decisions ?? ApproovAlwaysProceedMutator.instance
-    }
-
-    public var description: String {
-        guard let decisions else {
-            return "ApproovDefaultMessageSigning"
-        }
-        return "ApproovDefaultMessageSigning(\(String(describing: decisions)))"
-    }
-
-    // the decision hooks, each made by the decisions mutator. A standard decision it throws is recorded
-    // for the hook call in progress, so it reaches the app in the same form as when that mutator is
-    // installed on its own.
-
-    public func handlePrecheckResult(_ approovResults: ApproovTokenFetchResult) throws {
-        try decider.handlePrecheckResult(approovResults)
-    }
-
-    public func handleFetchTokenResult(_ approovResults: ApproovTokenFetchResult) throws {
-        try decider.handleFetchTokenResult(approovResults)
-    }
-
-    public func handleFetchSecureStringResult(_ approovResults: ApproovTokenFetchResult,
-                                              operation: String,
-                                              key: String) throws {
-        try decider.handleFetchSecureStringResult(approovResults, operation: operation, key: key)
-    }
-
-    public func handleFetchCustomJWTResult(_ approovResults: ApproovTokenFetchResult) throws {
-        try decider.handleFetchCustomJWTResult(approovResults)
-    }
-
-    public func handleInterceptorShouldProcessRequest(_ request: URLRequest) throws -> Bool {
-        return try decider.handleInterceptorShouldProcessRequest(request)
-    }
-
-    public func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult,
-                                                  url: String) throws -> Bool {
-        return try decider.handleInterceptorFetchTokenResult(approovResults, url: url)
-    }
-
-    public func handleInterceptorHeaderSubstitutionResult(_ approovResults: ApproovTokenFetchResult,
-                                                          header: String) throws -> Bool {
-        return try decider.handleInterceptorHeaderSubstitutionResult(approovResults, header: header)
-    }
-
-    public func handleInterceptorQueryParamSubstitutionResult(_ approovResults: ApproovTokenFetchResult,
-                                                              queryKey: String) throws -> Bool {
-        return try decider.handleInterceptorQueryParamSubstitutionResult(approovResults, queryKey: queryKey)
-    }
-
-    public func handlePinningShouldProcessRequest(_ request: URLRequest) -> Bool {
-        return decider.handlePinningShouldProcessRequest(request)
     }
 
     /**
@@ -241,40 +147,6 @@ public class ApproovDefaultMessageSigning: ApproovServiceMutator, CustomStringCo
         return defaultFactory
     }
 
-    /**
-     * Processes a request to add message signature headers. The decisions mutator processes the request
-     * first, and the request it returns is signed.
-     *
-     * - Parameters:
-     *   - request: The original HTTP request.
-     *   - changes: The request mutations that were applied by the Approov interceptor.
-     * - Returns: The processed HTTP request with the signature headers added.
-     * - Throws: An `ApproovError` if an error occurs during processing.
-     */
-    public func handleInterceptorProcessedRequest(_ request: URLRequest,
-                                                  changes: ApproovRequestMutations) throws -> URLRequest {
-        // A decisions mutator that calls this signer from its own handleInterceptorProcessedRequest would
-        // call back into it without end. That inner call returns the request unchanged, so the loop stops
-        // and the request is signed once, by the outer call. A hook is called synchronously, so the call in
-        // progress is kept per thread.
-        let threadDictionary = Thread.current.threadDictionary
-        let inProgressKey = "io.approov.service.urlsession.ApproovDefaultMessageSigning.\(ObjectIdentifier(self).hashValue)"
-        if threadDictionary[inProgressKey] != nil {
-            return request
-        }
-        threadDictionary[inProgressKey] = true
-        defer { threadDictionary.removeObject(forKey: inProgressKey) }
-        return try processedRequest(decider.handleInterceptorProcessedRequest(request, changes: changes), changes: changes)
-    }
-
-    /**
-     * @deprecated Use ApproovServiceMutator.handleInterceptorProcessedRequest instead.
-     *
-     *             Currently the method is implemented to maintain backwards
-     *             compatibility. A future release will move the implementation
-     *             to the ApproovServiceMutator.handleInterceptorProcessedRequest
-     *             method.
-     */
     /// A request carrying no signing headers. Returned from every path that proceeds unsigned, so a
     /// value left by the application, or by an earlier pass over the same request, is never sent with
     /// a token and body it does not authenticate. Content-Digest is included: generateBodyDigest
@@ -323,8 +195,16 @@ public class ApproovDefaultMessageSigning: ApproovServiceMutator, CustomStringCo
         }
     }
 
-    @available(*, deprecated, message: "Use handleInterceptorProcessedRequest instead.")
-    public func processedRequest(_ request: URLRequest, changes: ApproovRequestMutations) throws -> URLRequest {
+    /**
+     * Adds the message signatures to a request that carries the token of the package.
+     *
+     * - Parameters:
+     *   - request: The request with the changes of the package.
+     *   - changes: What the package changed on the request.
+     * - Returns: The request with the signature headers added.
+     * - Throws: A `URLError` for a required body digest that cannot be generated, or an unsupported algorithm.
+     */
+    func processedRequest(_ request: URLRequest, changes: ApproovRequestMutations) throws -> URLRequest {
         // only a request that carries the token of the package is signed, not one with a token header of the app
         if changes.getTokenHeaderKey() != nil && request.value(forHTTPHeaderField: ApproovService.getTokenHeader()) != nil {
             // Generate and add a message signature

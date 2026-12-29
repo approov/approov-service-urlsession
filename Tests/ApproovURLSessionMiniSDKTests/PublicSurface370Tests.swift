@@ -34,7 +34,6 @@ final class PublicSurface370Tests: XCTestCase {
     }
 
     override func tearDown() {
-        ApproovService.setServiceMutator(nil)
         MockSDKAttesterProxyController.reset()
         resetApproovServiceForTesting()
         super.tearDown()
@@ -100,31 +99,4 @@ final class PublicSurface370Tests: XCTestCase {
         }
     }
 
-    func testACustomMutatorCanReadTheChanges() throws {
-        let url = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
-        final class Recorder: ApproovServiceMutator {
-            var tokenHeader: String?
-            var traceHeader: String?
-            var headers: [String] = []
-            var queryKeys: [String] = []
-            var originalURL: String?
-            func handleInterceptorProcessedRequest(_ request: URLRequest,
-                                                   changes: ApproovRequestMutations) throws -> URLRequest {
-                tokenHeader = changes.getTokenHeaderKey()
-                traceHeader = changes.getTraceIDHeaderKey()
-                headers = changes.getSubstitutionHeaderKeys()
-                queryKeys = changes.getSubstitutionQueryParamKeys()
-                originalURL = changes.getOriginalURL()
-                return request
-            }
-        }
-        let recorder = Recorder()
-        ApproovService.setServiceMutator(recorder)
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: url), sessionConfig: nil)
-        XCTAssertEqual(recorder.tokenHeader, "Approov-Token")
-        XCTAssertEqual(recorder.traceHeader, "Approov-TraceID")
-        XCTAssertEqual(recorder.headers, [])
-        XCTAssertEqual(recorder.queryKeys, [])
-        XCTAssertNil(recorder.originalURL)
-    }
 }

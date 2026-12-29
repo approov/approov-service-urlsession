@@ -8,7 +8,7 @@ import MockSDKTestSupport
 
 /// Integration tests for the ApproovService URLSession service layer.
 ///
-/// Tests are grouped by area: initialization, request processing, mutators, pinning,
+/// Tests are grouped by area: initialization, request processing, request decisions, pinning,
 /// message signing and secure strings.
 final class ApproovServiceMiniSDKTests: XCTestCase {
     private let validInitialConfig = testAccountID
@@ -25,7 +25,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     override func tearDown() {
         cancellables.removeAll()
-        ApproovService.setServiceMutator(nil)
         MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
@@ -272,10 +271,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         )
 
         XCTAssertThrowsError(try ApproovService.fetchToken(url: targetURLString)) { error in
-            guard case let ApproovError.networkingError(message) = error else {
+            guard case let ApproovError.networkingError(message, _) = error else {
                 return XCTFail("Expected networkingError, got \(error)")
             }
-            XCTAssertEqual(message, "fetchToken network error: NO_NETWORK")
+            XCTAssertEqual(message, "fetchToken: NO_NETWORK")
         }
     }
 
@@ -344,7 +343,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
             .setUseAccountMessageSigning()
         let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: "\(targetURLString)?api_key=query-key")))
         request.httpMethod = "GET"
@@ -376,7 +375,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §2 Public Request Signing
     ///
     /// signRequest() should return the original request unchanged when the
-    /// service-layer decision is ShouldIgnore.
+    /// request gets nothing from the package.
     func testSignRequestReturnsOriginalRequestForIgnoredURL() throws {
         try reinitializeServiceWithTargetHost()
 
@@ -393,11 +392,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §2 Public Request Signing
     ///
-    /// signRequest() should surface retryable token fetch failures as
-    /// networking errors.
-    func testSignRequestThrowsNetworkingErrorForRetryDecision() throws {
+    /// signRequest() throws networkingError when the app stops a request
+    /// after a network status.
+    func testSignRequestThrowsNetworkingErrorForANetworkStatus() throws {
         try reinitializeServiceWithTargetHost()
-        ApproovService.setServiceMutator(.CLOSE_FAILURE)
+        ApproovService.setRequestDecider { _ in .fail }
         setDirective(
             """
             {
@@ -412,7 +411,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
 
         XCTAssertThrowsError(try ApproovService.signRequest(request)) { error in
-            guard case let ApproovError.networkingError(message) = error else {
+            guard case let ApproovError.networkingError(message, _) = error else {
                 return XCTFail("Expected networkingError, got \(error)")
             }
             XCTAssertTrue(message.contains("NO_NETWORK"), "Unexpected message: \(message)")
@@ -421,11 +420,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §2 Public Request Signing
     ///
-    /// signRequest() should surface fail-closed token fetch failures as
-    /// permanent errors.
-    func testSignRequestThrowsPermanentErrorForFailDecision() throws {
+    /// signRequest() throws fetchStatusError when the app stops a request
+    /// after any other status.
+    func testSignRequestThrowsFetchStatusErrorForAnyOtherStatus() throws {
         try reinitializeServiceWithTargetHost()
-        ApproovService.setServiceMutator(.CLOSE_FAILURE)
+        ApproovService.setRequestDecider { _ in .fail }
         setDirective(
             """
             {
@@ -440,47 +439,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
 
         XCTAssertThrowsError(try ApproovService.signRequest(request)) { error in
-            guard case let ApproovError.permanentError(message) = error else {
-                return XCTFail("Expected permanentError, got \(error)")
+            guard case let ApproovError.fetchStatusError(message, _) = error else {
+                return XCTFail("Expected fetchStatusError, got \(error)")
             }
             XCTAssertTrue(message.contains("REJECTED"), "Unexpected message: \(message)")
         }
-    }
-
-    // MARK: - §3 Service Mutators & Decision Overrides
-
-    struct ProceedOnFailureTestMutator: ApproovServiceMutator {
-        func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult, url: String) throws -> Bool {
-            return false // proceed without throwing
-        }
-    }
-
-    /// §3 Custom Mutators / Decision Overrides
-    ///
-    /// Overriding the default fail-closed behavior for UNTRUSTED_NETWORK via a custom
-    /// ApproovServiceMutator allows the request to proceed without a token.
-    func testServiceMutatorOverridesFailClosedBehavior() throws {
-        try reinitializeServiceWithTargetHost()
-        
-        // Simulating UNTRUSTED_NETWORK which normally throws a networkingError
-        setDirective(
-            """
-            {
-              "operation": "fetchApproovToken",
-              "response": {
-                "status": "UNTRUSTED_NETWORK"
-              }
-            }
-            """
-        )
-        
-        ApproovService.setServiceMutator(ProceedOnFailureTestMutator())
-
-        let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        let reply = fetchNetworkReply(for: request)
-
-        XCTAssertNotNil(reply, "Expected to receive a reply from worker when proceeding due to overridden mutator")
-        XCTAssertNil(getHeader(from: reply, key: "Approov-Token"))
     }
 
     // MARK: - §4 Pinning Configuration & Scenarios
@@ -580,7 +543,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
             .setUseInstallMessageSigning()
         let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -615,7 +578,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
             .setUseAccountMessageSigning()
         let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -660,7 +623,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
             .setUseInstallMessageSigning()
         let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -684,7 +647,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let signer = ApproovDefaultMessageSigning()
             .setAccountMessageSignatureProviderForTesting { _ in "not-base64" }
             .setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -711,7 +674,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let signer = ApproovDefaultMessageSigning()
             .setInstallMessageSignatureProviderForTesting { _ in Data([0x31, 0x00]).base64EncodedString() }
             .setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -737,7 +700,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let signer = ApproovDefaultMessageSigning()
             .setInstallMessageSignatureProviderForTesting { _ in Data([0x31, 0x00]).base64EncodedString() }
             .setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
@@ -757,7 +720,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         try reinitializeServiceWithTargetHost()
         let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
             .setUseInstallMessageSigning()
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
+        ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -825,7 +788,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// must survive; it is not ours to delete.
     func testApplicationContentDigestSurvivesWhenSigningNotConfigured() throws {
         try reinitializeServiceWithTargetHost()
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning())   // no factory configured
+        ApproovService.messageSigner = ApproovDefaultMessageSigning()   // no factory configured
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -950,7 +913,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             let signer = ApproovDefaultMessageSigning()
                 .setInstallMessageSignatureProviderForTesting { _ in signature.base64EncodedString() }
                 .setDefaultFactory(factory)
-            ApproovService.setServiceMutator(signer)
+            ApproovService.messageSigner = signer
 
             var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
             request.httpMethod = "GET"
@@ -976,7 +939,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory(baseParametersOverride: baseParameters)
             .setUseAccountMessageSigning()
         let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -1000,7 +963,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory(baseParametersOverride: baseParameters)
             .setUseAccountMessageSigning()
         let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -1032,7 +995,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
             .setUseInstallMessageSigning()
             .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: false)
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
+        ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
 
         let body = Data("{\"upload\":\"data\"}".utf8)
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
@@ -1083,7 +1046,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
                 .setUseInstallMessageSigning()
                 .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true)
-            ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
+            ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
 
             let recorder = CompletionRecordingDelegate()
             let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
@@ -1121,7 +1084,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
             .setUseInstallMessageSigning()
             .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: false)
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
+        ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
@@ -1153,7 +1116,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
             .setUseInstallMessageSigning()
             .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: false)
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
+        ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
 
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("{\"upload\":\"file\"}".utf8).write(to: file)
@@ -1180,7 +1143,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             .setUseInstallMessageSigning()
             .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true)
         let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
@@ -1207,7 +1170,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
             .setAlgorithmOverrideForTesting("unsupported")
         let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -1234,7 +1197,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             .setUseInstallMessageSigning()
             .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true) // Required enforces body generation
         let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
 
         for method in ["POST", "PUT", "PATCH"] {
             var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
@@ -1295,10 +1258,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §6 Empty Secure String Key
     ///
     /// Fetch a secure string using an empty key throws a permanent error.
-    func testFetchSecureStringEmptyKeyRaisesPermanentError() throws {
+    func testFetchSecureStringEmptyKeyRaisesFetchStatusError() throws {
         XCTAssertThrowsError(try ApproovService.fetchSecureString(key: "", newDef: nil)) { error in
-            guard case let ApproovError.permanentError(message) = error else {
-                return XCTFail("Expected permanentError, got \\\(error)")
+            guard case let ApproovError.fetchStatusError(message, _) = error else {
+                return XCTFail("Expected fetchStatusError, got \\\(error)")
             }
             XCTAssertTrue(message.contains("BAD_KEY"), "Expected bad key message")
         }
@@ -1338,7 +1301,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §6 Custom JWT Fetch (disabled)
     ///
     /// Fetching a Custom JWT when the feature is disabled throws a permanent error.
-    func testFetchCustomJWTDisabledRaisesPermanentError() throws {
+    func testFetchCustomJWTDisabledRaisesFetchStatusError() throws {
         try reinitializeService(
             scenarioJSON: scenarioJSON(
                 caseName: uniqueCaseName(prefix: "custom-jwt-disabled"),
@@ -1349,8 +1312,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         )
 
         XCTAssertThrowsError(try ApproovService.fetchCustomJWT(payload: "{\"role\":\"tester\"}")) { error in
-            guard case let ApproovError.permanentError(message) = error else {
-                return XCTFail("Expected permanentError, got \(error)")
+            guard case let ApproovError.fetchStatusError(message, _) = error else {
+                return XCTFail("Expected fetchStatusError, got \(error)")
             }
             XCTAssertEqual(message, "fetchCustomJWT: DISABLED")
         }
@@ -1359,10 +1322,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §6 Custom JWT Fetch (malformatted JSON)
     ///
     /// Fetching a Custom JWT with a malformatted JSON string throws a permanent error.
-    func testFetchCustomJWTBadPayloadRaisesPermanentError() {
+    func testFetchCustomJWTBadPayloadRaisesFetchStatusError() {
         XCTAssertThrowsError(try ApproovService.fetchCustomJWT(payload: "not-json")) { error in
-            guard case let ApproovError.permanentError(message) = error else {
-                return XCTFail("Expected permanentError, got \(error)")
+            guard case let ApproovError.fetchStatusError(message, _) = error else {
+                return XCTFail("Expected fetchStatusError, got \(error)")
             }
             XCTAssertEqual(message, "fetchCustomJWT: BAD_PAYLOAD")
         }

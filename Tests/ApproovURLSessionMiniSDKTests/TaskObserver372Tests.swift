@@ -35,29 +35,29 @@ final class TaskObserver372Tests: XCTestCase {
     }
 
     override func tearDown() {
-        ApproovService.setServiceMutator(nil)
         MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
 
-    /// Holds the Approov processing of a request until it is released.
-    private final class HoldingMutator: ApproovServiceMutator {
+    /// Holds the Approov processing of a request in its request decider until it is released.
+    private final class HoldingDecider: @unchecked Sendable {
         let entered = DispatchSemaphore(value: 0)
         let released = DispatchSemaphore(value: 0)
 
-        func handleInterceptorShouldProcessRequest(_ request: URLRequest) throws -> Bool {
-            entered.signal()
-            released.wait()
-            return true
+        init(_ decision: ApproovDecision) {
+            ApproovService.setRequestDecider { [entered, released] _ in
+                entered.signal()
+                released.wait()
+                return decision
+            }
         }
     }
 
     // sends a request, resumes its task a second time while the layer processes it, and returns what the
     // completion handler got
-    private func sendResumingTwice() throws -> (body: Data?, error: Error?) {
-        let holding = HoldingMutator()
-        ApproovService.setServiceMutator(holding)
+    private func sendResumingTwice(_ decision: ApproovDecision) throws -> (body: Data?, error: Error?) {
+        let holding = HoldingDecider(decision)
         let session = ApproovURLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
@@ -77,29 +77,24 @@ final class TaskObserver372Tests: XCTestCase {
         return (body, failure)
     }
 
-    func testASecondResumeWhileTheTokenIsFetchedSendsTheProtectedRequest() throws {
-        let result = try sendResumingTwice()
+    func testASecondResumeWhileTheRequestIsProtectedSendsTheProtectedRequest() throws {
+        let result = try sendResumingTwice(.proceed)
         XCTAssertNil(result.error)
         let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(result.body)) as? [String: Any])
         let headers = (json["headers"] as? [String: String]) ?? [:]
         XCTAssertNotNil(headers["approov-token"], "the request was sent without its token")
     }
 
-    func testASecondResumeOfARejectedRequestDoesNotSendIt() throws {
-        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
-            "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\", \"token\": \"\"}}")
-        let result = try sendResumingTwice()
-        XCTAssertNil(result.body, "the rejected request was sent")
-        XCTAssertNotNil(result.error, "the rejected request did not fail")
+    func testASecondResumeOfAStoppedRequestDoesNotSendIt() throws {
+        let result = try sendResumingTwice(.fail)
+        XCTAssertNil(result.body, "the stopped request was sent")
+        XCTAssertNotNil(result.error, "the stopped request did not fail")
     }
 
-    /// A rejection that completes while a second resume is between running and its hold leaves the task
+    /// A decision to fail that comes while a second resume is between running and its hold leaves the task
     /// failed: the held resume does not start it, and the completion handler gets the error.
-    func testASecondResumeAsARejectedRequestFailsDoesNotSendIt() throws {
-        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
-            "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\", \"token\": \"\"}}")
-        let holding = HoldingMutator()
-        ApproovService.setServiceMutator(holding)
+    func testASecondResumeAsAStoppedRequestFailsDoesNotSendIt() throws {
+        let holding = HoldingDecider(.fail)
         let session = ApproovURLSession(configuration: .ephemeral)
         defer {
             ApproovSessionTaskObserver.holdResumeHookForTesting = nil
@@ -126,15 +121,13 @@ final class TaskObserver372Tests: XCTestCase {
         }
         task.resume()
         wait(for: [done], timeout: 20)
-        XCTAssertNil(body, "the rejected request was sent")
-        XCTAssertTrue(failure is ApproovError, "the rejection was not reported: \(String(describing: failure))")
+        XCTAssertNil(body, "the stopped request was sent")
+        XCTAssertTrue(failure is ApproovError, "the decision was not reported: \(String(describing: failure))")
     }
 
     /// URLSession runs a completion handler on the session's delegate queue, and so does a task the layer fails.
-    func testARejectedRequestCompletesOnTheDelegateQueue() throws {
-        ApproovService.setServiceMutator(.CLOSE_FAILURE)
-        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
-            "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\", \"token\": \"\"}}")
+    func testAStoppedRequestCompletesOnTheDelegateQueue() throws {
+        ApproovService.setRequestDecider { _ in .fail }
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = ApproovURLSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
@@ -149,6 +142,6 @@ final class TaskObserver372Tests: XCTestCase {
         }.resume()
         wait(for: [done], timeout: 20)
         XCTAssertTrue(onQueue, "the completion handler did not run on the session's delegate queue")
-        XCTAssertTrue(failure is ApproovError, "the rejection was not reported: \(String(describing: failure))")
+        XCTAssertTrue(failure is ApproovError, "the decision was not reported: \(String(describing: failure))")
     }
 }

@@ -41,7 +41,6 @@ final class RedirectQuery371Tests: XCTestCase {
     }
 
     override func tearDown() {
-        ApproovService.setServiceMutator(nil)
         MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()

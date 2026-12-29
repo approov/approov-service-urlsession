@@ -43,7 +43,6 @@ final class MissingSignatureLogging371Tests: XCTestCase {
     override func tearDown() {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
-        ApproovService.setServiceMutator(nil)
         MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
@@ -60,7 +59,7 @@ final class MissingSignatureLogging371Tests: XCTestCase {
         var signer = ApproovDefaultMessageSigning.combined()
         if installMissing { signer = signer.setInstallMessageSignatureProviderForTesting { _ in "not-base64" } }
         if accountMissing { signer = signer.setAccountMessageSignatureProviderForTesting { _ in "not-base64" } }
-        ApproovService.setServiceMutator(signer)
+        ApproovService.messageSigner = signer
         let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: try XCTUnwrap(URL(string: base + "/a"))),
                                                                sessionConfig: nil)
         XCTAssertEqual(response.decision, .ShouldProceed, String(describing: response.error))

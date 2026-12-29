@@ -47,7 +47,6 @@ final class Classification370Tests: XCTestCase {
     override func tearDown() {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
-        ApproovService.setServiceMutator(nil)
         MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
@@ -86,14 +85,10 @@ final class Classification370Tests: XCTestCase {
 
     func testAFailureForAnUnlistedHostGoesOutUntouched() throws {
         let original = try request("https://unlisted.example.com/a")
-        for mutator in [ApproovCloseFailureMutator.CLOSE_FAILURE, ApproovAlwaysProceedMutator.ALWAYS_PROCEED] as [ApproovServiceMutator] {
-            ApproovService.setServiceMutator(mutator)
-            nextToken("NO_NETWORK")
-            let response = update(original)
-            XCTAssertEqual(response.decision, .ShouldProceed, String(describing: mutator))
-            XCTAssertNil(response.request.value(forHTTPHeaderField: "Approov-Token"), String(describing: mutator))
-            XCTAssertEqual(response.request, original)
-        }
+        nextToken("NO_NETWORK")
+        let response = update(original)
+        XCTAssertEqual(response.decision, .ShouldProceed)
+        XCTAssertEqual(response.request, original)
     }
 
     func testEveryHostIsUnlistedWhileThePinsCannotBeRead() throws {
@@ -114,7 +109,6 @@ final class Classification370Tests: XCTestCase {
     // MARK: protected channels
 
     func testAFailureCarriesNoSecureString() throws {
-        ApproovService.setServiceMutator(.ALWAYS_PROCEED)
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
         nextToken("REJECTED")
         let response = update(try request(base + "/a", header: "Api-Key", value: "api-key"))
@@ -134,7 +128,6 @@ final class Classification370Tests: XCTestCase {
     }
 
     func testCleartextGetsNoSecureStringAndAWarning() throws {
-        ApproovService.setServiceMutator(.ALWAYS_PROCEED)
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
         let cleartext = base.replacingOccurrences(of: "https://", with: "http://") + "/a"
         let response = update(try request(cleartext, header: "Api-Key", value: "api-key"))

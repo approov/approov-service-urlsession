@@ -114,40 +114,12 @@ public class ApproovSessionTaskObserver: NSObject {
     /// Key for the associated object holding the error a task was failed with by the layer.
     private static var failureKey: UInt8 = 0
 
-    /**
-     * Takes the error the layer failed a task with, so that its completion reports that error rather than
-     * the cancellation that stopped the task.
-     *
-     * @param task is the task that completed
-     * @return the error the layer failed the task with, or nil if it did not
-     */
-    /// Key for the associated object holding the mutator a task's request started with.
-    private static var mutatorKey: UInt8 = 0
-
-    // holds a mutator, which may be a value type, as an associated object
-    private final class MutatorBox {
-        let mutator: ApproovServiceMutator
-        init(_ mutator: ApproovServiceMutator) {
-            self.mutator = mutator
-        }
-    }
-
-    /**
-     * Gets the mutator a task's request started with, which decides its later attempts.
-     *
-     * @param task is the task
-     * @return the mutator, or nil if the layer has not processed the task
-     */
-    static func mutator(for task: URLSessionTask) -> ApproovServiceMutator? {
-        return (objc_getAssociatedObject(task, &mutatorKey) as? MutatorBox)?.mutator
-    }
-
     /// Key for the associated object holding a task's completion gate, for a task created with a completion
     /// handler or by an async method.
     private static var completionKey: UInt8 = 0
 
     /**
-     * Fails a task that the layer stops after it started, such as on a redirect the mutator refuses. The
+     * Fails a task that the layer stops after it started, such as on a redirect the app refuses. The
      * error is kept for the delegate's didCompleteWithError, and a completion handler or async caller gets
      * it in place of the cancellation or redirect response that ends the task, on the session's delegate
      * queue. The caller then ends the task.
@@ -165,6 +137,13 @@ public class ApproovSessionTaskObserver: NSObject {
         objc_setAssociatedObject(task, &failureKey, error as NSError, .OBJC_ASSOCIATION_RETAIN)
     }
 
+    /**
+     * Takes the error the layer failed a task with, so that its completion reports that error rather than
+     * the cancellation that stopped the task.
+     *
+     * @param task is the task that completed
+     * @return the error the layer failed the task with, or nil if it did not
+     */
     static func takeFailure(for task: URLSessionTask) -> Error? {
         let failure = objc_getAssociatedObject(task, &failureKey) as? NSError
         if failure != nil {
@@ -437,14 +416,9 @@ public class ApproovSessionTaskObserver: NSObject {
                 return
             }
 
-            // the mutator in force now decides every attempt of this request, its redirects included
-            let mutator = ApproovService.getServiceMutator()
-            objc_setAssociatedObject(task, &ApproovSessionTaskObserver.mutatorKey, MutatorBox(mutator),
-                                     .OBJC_ASSOCIATION_RETAIN)
             let updateResponse = ApproovService.updateRequestWithApproov(
                 request: currentRequest,
                 sessionConfig: registration.sessionConfig,
-                mutator: mutator,
                 isCancelled: { ApproovSessionTaskObserver.isCancelled(task) }
             )
 

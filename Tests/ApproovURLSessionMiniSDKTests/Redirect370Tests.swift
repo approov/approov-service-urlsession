@@ -37,13 +37,12 @@ final class Redirect370Tests: XCTestCase {
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
         _ = try ApproovService.fetchSecureString(key: "own-key", newDef: "secret-value")
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning()
-            .setDefaultFactory(ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()))
+        ApproovService.messageSigner = ApproovDefaultMessageSigning()
+            .setDefaultFactory(ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory())
         MockSDKAttesterProxyController.clearCallLog()
     }
 
     override func tearDown() {
-        ApproovService.setServiceMutator(nil)
         MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
@@ -303,53 +302,21 @@ final class Redirect370Tests: XCTestCase {
         XCTAssertEqual(headers["x-app"], "app-value")
     }
 
-    // a mutator that marks the request it processed, and on its first request installs another mutator,
-    // as an app might while a request is in flight
-    private final class Marking: ApproovServiceMutator {
-        let mark: String
-        var replacement: ApproovServiceMutator?
-        init(_ mark: String, replacement: ApproovServiceMutator? = nil) {
-            self.mark = mark
-            self.replacement = replacement
-        }
-        func handleInterceptorProcessedRequest(_ request: URLRequest, changes: ApproovRequestMutations) throws -> URLRequest {
-            var marked = request
-            marked.setValue(mark, forHTTPHeaderField: "X-Mutator")
-            if let next = replacement {
-                replacement = nil
-                ApproovService.setServiceMutator(next)
-            }
-            return marked
-        }
-    }
-
-    func testARedirectIsProtectedWithTheMutatorTheRequestStartedWith() throws {
-        ApproovService.setServiceMutator(Marking("first", replacement: Marking("second")))
-        let echo = try send(try redirect(to: base + "/after-redirect", status: 302))
-        XCTAssertEqual(echo.headers["x-mutator"], "first", "the redirect was decided by a mutator installed later")
-        XCTAssertNotNil(echo.headers["approov-token"])
-        // a request made after the change uses the new mutator
-        let later = try send(URLRequest(url: try XCTUnwrap(URL(string: base + "/later"))))
-        XCTAssertEqual(later.headers["x-mutator"], "second")
-    }
-
     // MARK: a redirect the layer refuses, and redirects decided by a task delegate
 
-    // a mutator that fails the request when it is asked to protect the redirect follow-up
-    private final class FailTheFollowUp: ApproovServiceMutator {
-        private let lock = NSLock()
-        private var calls = 0
-
-        func handleInterceptorProcessedRequest(_ request: URLRequest, changes: ApproovRequestMutations) throws -> URLRequest {
-            lock.lock()
-            calls += 1
-            let call = calls
-            lock.unlock()
-            if call > 1 {
-                throw URLError(.userAuthenticationRequired)
-            }
-            return request
+    // lets the first request go ahead, and stops the redirect follow-up
+    private func stopTheFollowUp() {
+        ApproovService.setRequestDecider { _ in
+            ApproovService.setRequestDecider { _ in .fail }
+            return .proceed
         }
+    }
+
+    private func isStopped(_ error: Error?) -> Bool {
+        guard case .fetchStatusError(_, .success)? = error as? ApproovError else {
+            return false
+        }
+        return true
     }
 
     // a task delegate that follows every redirect with the request it is given, and records it
@@ -368,8 +335,8 @@ final class Redirect370Tests: XCTestCase {
         return (json["headers"] as? [String: String]) ?? [:]
     }
 
-    func testARefusedRedirectReportsTheHookErrorToACompletionHandler() throws {
-        ApproovService.setServiceMutator(FailTheFollowUp())
+    func testARefusedRedirectReportsTheDecisionToACompletionHandler() throws {
+        stopTheFollowUp()
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = ApproovURLSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
@@ -385,20 +352,20 @@ final class Redirect370Tests: XCTestCase {
             done.fulfill()
         }.resume()
         wait(for: [done], timeout: 20)
-        XCTAssertEqual((failure as? URLError)?.code, .userAuthenticationRequired, "got \(String(describing: failure))")
+        XCTAssertTrue(isStopped(failure), "got \(String(describing: failure))")
         XCTAssertNil(response, "the redirect response was delivered as the result")
         XCTAssertTrue(onQueue, "the completion handler did not run on the session's delegate queue")
     }
 
-    func testARefusedRedirectReportsTheHookErrorToAnAsyncCaller() async throws {
-        ApproovService.setServiceMutator(FailTheFollowUp())
+    func testARefusedRedirectReportsTheDecisionToAnAsyncCaller() async throws {
+        stopTheFollowUp()
         let session = ApproovURLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         do {
             let (_, response) = try await session.dataWithApproov(for: try redirect(to: base + "/after-redirect", status: 302))
             XCTFail("the refused redirect succeeded with \(response)")
         } catch {
-            XCTAssertEqual((error as? URLError)?.code, .userAuthenticationRequired, "got \(error)")
+            XCTAssertTrue(isStopped(error), "got \(error)")
         }
     }
 

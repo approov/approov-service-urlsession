@@ -39,7 +39,6 @@ final class Signing370Tests: XCTestCase {
     }
 
     override func tearDown() {
-        ApproovService.setServiceMutator(nil)
         MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
@@ -48,9 +47,9 @@ final class Signing370Tests: XCTestCase {
     private func sign(_ url: String, factory: SignatureParametersFactory? = nil,
                       signer: ApproovDefaultMessageSigning? = nil) throws -> URLRequest {
         if let signer {
-            ApproovService.setServiceMutator(signer)
+            ApproovService.messageSigner = signer
         } else if let factory {
-            ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
+            ApproovService.messageSigner = ApproovDefaultMessageSigning().setDefaultFactory(factory)
         }
         let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: try XCTUnwrap(URL(string: url))), sessionConfig: nil)
         XCTAssertEqual(response.decision, .ShouldProceed, String(describing: response.error))
