@@ -1543,7 +1543,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// callback. A synthetic challenge isolates forwarding from certificate and server configuration.
     func testAsyncTaskDelegateForwardsClientCertificateChallenge() throws {
         let caller = SessionLevelChallengeDelegate()
-        let wrapper = PinningTaskDelegate(wrapping: caller)
+        let wrapper = PinningTaskDelegate(wrapping: caller, session: ApproovURLSession(configuration: .ephemeral))
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let host = try XCTUnwrap(URL(string: targetURLString)?.host)

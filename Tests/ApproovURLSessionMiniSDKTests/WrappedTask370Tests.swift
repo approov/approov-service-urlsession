@@ -54,7 +54,6 @@ final class WrappedTask370Tests: XCTestCase {
         let gate = ApproovTaskCompletionGate<Data> { _, _, error in received = error }
         ApproovSessionTaskObserver().observe(
             task: wrapped,
-            pinningSession: URLSession(configuration: .ephemeral),
             sessionConfig: .ephemeral,
             completionHandler: gate
         )

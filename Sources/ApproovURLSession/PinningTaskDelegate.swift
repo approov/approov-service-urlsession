@@ -41,9 +41,10 @@ final class PinningTaskDelegate: NSObject, URLSessionTaskDelegate {
     // applies pinning to challenges before any reach the caller's delegate
     private let pinningDelegate: PinningURLSessionDelegate
 
-    init(wrapping delegate: URLSessionTaskDelegate) {
+    init(wrapping delegate: URLSessionTaskDelegate, session: ApproovURLSession) {
         self.taskDelegate = delegate
         self.pinningDelegate = PinningURLSessionDelegate(with: delegate)
+        self.pinningDelegate.setAppSession(session)
     }
 
     // Challenges are claimed only when the caller's delegate implements them; otherwise URLSession delivers

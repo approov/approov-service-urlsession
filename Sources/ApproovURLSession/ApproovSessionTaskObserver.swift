@@ -78,7 +78,6 @@ public class ApproovSessionTaskObserver: NSObject {
     /// object, so its lifetime is exactly the task's: it cannot outlive the task, and a
     /// later task allocated at the same address cannot inherit it.
     private final class TaskRegistration {
-        let pinningSession: URLSession
         let sessionConfig: URLSessionConfiguration
         let completionHandler: ApproovTaskCompletionHandling?
         /// When true the task is watched only to reject a delegate that would decide server trust.
@@ -97,11 +96,9 @@ public class ApproovSessionTaskObserver: NSObject {
         /// held meanwhile never starts it.
         var failed = false
 
-        init(pinningSession: URLSession,
-             sessionConfig: URLSessionConfiguration,
+        init(sessionConfig: URLSessionConfiguration,
              completionHandler: ApproovTaskCompletionHandling?,
              guardOnly: Bool = false) {
-            self.pinningSession = pinningSession
             self.sessionConfig = sessionConfig
             self.completionHandler = completionHandler
             self.guardOnly = guardOnly
@@ -185,7 +182,6 @@ public class ApproovSessionTaskObserver: NSObject {
     /// its initial transition from suspended to running.
     func observe(
         task: URLSessionTask,
-        pinningSession: URLSession,
         sessionConfig: URLSessionConfiguration,
         completionHandler: ApproovTaskCompletionHandling? = nil,
         guardOnly: Bool = false
@@ -207,7 +203,6 @@ public class ApproovSessionTaskObserver: NSObject {
             ApproovService.log(.info, "ApproovService: observing \(NSStringFromClass(object_getClass(task)!)) through the task it wraps, \(NSStringFromClass(object_getClass(observedTask)!))")
         }
         let registration = TaskRegistration(
-            pinningSession: pinningSession,
             sessionConfig: sessionConfig,
             completionHandler: completionHandler,
             guardOnly: guardOnly

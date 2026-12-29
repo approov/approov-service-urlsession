@@ -21,7 +21,7 @@ import MockSDKTestSupport
 
 /// Pinning of the app's API domains against the echo worker. Pins are looked up per host without
 /// regard to case or a trailing dot; a listed host with no pins and no Managed Trust Roots connects on
-/// OS trust with one warning; pins that cannot be read fail the connection closed; a refused connection
+/// OS trust with one warning; pins that cannot be read leave the connection on OS trust; a refused connection
 /// reports NSURLErrorServerCertificateUntrusted, not a cancellation.
 final class Pinning370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
@@ -103,10 +103,9 @@ final class Pinning370Tests: XCTestCase {
         XCTAssertEqual(warningCount(naming: host), 1, "\(warnings)")
     }
 
-    func testPinsThatCannotBeReadFailClosed() throws {
+    func testPinsThatCannotBeReadConnectOnOSTrust() throws {
         try initialize()
         MockSDKAttesterProxyController.setPinsUnavailable(true)
-        let error = send() as NSError?
-        XCTAssertEqual(error?.code, NSURLErrorServerCertificateUntrusted, "\(String(describing: error))")
+        XCTAssertNil(send())
     }
 }

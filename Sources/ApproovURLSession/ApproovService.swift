@@ -213,13 +213,24 @@ public class ApproovService {
     }
 
     /**
-     * Records the ARC of a fetch result as the most recent one. An empty ARC clears the previous
-     * value, as the ARC belongs to the last fetch.
+     * Does what each fetch needs, whatever its status. It records the ARC as the most recent one, and an
+     * empty ARC clears the previous value. It takes a configuration change from the SDK. It reads the pins
+     * after each token fetch, because another package in the app can get the report of a change first, and
+     * after any other fetch that reports a change.
      *
      * @param result is the fetch result
+     * @param isTokenFetch is true for a token fetch
      */
-    private static func recordLastARC(_ result: ApproovTokenFetchResult) {
+    private static func processFetch(_ result: ApproovTokenFetchResult, isTokenFetch: Bool = false) {
         lastARCQueue.sync { lastARC = result.arc }
+        if result.isConfigChanged {
+            // this call clears the report of the change
+            Approov.fetchConfig()
+            log(.info, "ApproovService: dynamic configuration update received")
+        }
+        if isTokenFetch || result.isConfigChanged {
+            ApproovPins.read()
+        }
     }
 
     /**
@@ -269,6 +280,9 @@ public class ApproovService {
                 // Must match the top CHANGELOG entry (in lock-step with Package.swift releaseTAG
                 // and the podspec s.version); bump all three in a PR before tagging a release.
                 Approov.setUserProperty("approov-service-urlsession/4.0.0")
+                // the connections that are open were not checked
+                ApproovPins.read()
+                ApproovPins.requireNewConnections()
             }
         }
     }
@@ -713,6 +727,8 @@ public class ApproovService {
         stateQueue.sync {
             if exclusionURLRegexs[urlRegex] != nil {
                 exclusionURLRegexs.removeValue(forKey: urlRegex)
+                // a connection that is open can be one that the exclusion left unchecked
+                ApproovPins.requireNewConnections()
                 log(.debug, "ApproovService: removeExclusionURLRegex: \(urlRegex)")
             }
         }
@@ -745,7 +761,7 @@ public class ApproovService {
         try requireProtection("precheck")
         // try to fetch a non-existent secure string in order to check for a rejection
         let approovResults = Approov.fetchSecureStringAndWait("precheck-dummy-key", nil)
-        recordLastARC(approovResults)
+        processFetch(approovResults)
         if approovResults.status == ApproovTokenFetchStatus.unknownKey {
             log(.debug, "ApproovService: precheck: success")
         } else {
@@ -819,7 +835,7 @@ public class ApproovService {
         try requireProtection("fetchToken")
         // fetch the Approov token
         let result: ApproovTokenFetchResult = Approov.fetchTokenAndWait(url)
-        recordLastARC(result)
+        processFetch(result, isTokenFetch: true)
         log(.debug, "ApproovService: fetchToken: \(statusName(result.status))")
 
         try checkFetch(result, call: "fetchToken", givesRejection: false)
@@ -1043,7 +1059,7 @@ public class ApproovService {
 
         // try and fetch the secure string
         let approovResult = Approov.fetchSecureStringAndWait(key, newDef)
-        recordLastARC(approovResult)
+        processFetch(approovResult)
         log(.info, "ApproovService: fetchSecureString: \(type): \(statusName(approovResult.status))")
 
         try checkFetch(approovResult, call: "fetchSecureString \(type) for \(key)", allowsUnknownKey: true)
@@ -1067,7 +1083,7 @@ public class ApproovService {
         try requireProtection("fetchCustomJWT")
         // fetch the custom JWT
         let approovResult = Approov.fetchCustomJWTAndWait(payload)
-        recordLastARC(approovResult)
+        processFetch(approovResult)
         log(.info, "ApproovService: fetchCustomJWT: \(statusName(approovResult.status))")
 
         try checkFetch(approovResult, call: "fetchCustomJWT")
@@ -1238,7 +1254,23 @@ public class ApproovService {
 
     // tells if a URL matches an exclusion of the app
     private static func isExcluded(_ url: URL) -> Bool {
-        let text = url.absoluteString
+        return isExcluded(url.absoluteString)
+    }
+
+    /**
+     * Tells if an exclusion of the app removes the pin check of a connection. The check is done once for a
+     * connection, which can carry requests for any path, so the exclusions are matched against the URL of
+     * the host and port alone. An exclusion for only some paths does not match it.
+     *
+     * @param host is the host of the connection
+     * @param port is the port of the connection
+     * @return true if the connection is not checked against the pins
+     */
+    static func isExcludedConnection(host: String, port: Int) -> Bool {
+        return isExcluded("https://\(host.contains(":") ? "[\(host)]" : host):\(port)")
+    }
+
+    private static func isExcluded(_ text: String) -> Bool {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return getExclusionURLRegexs().values.contains { $0.firstMatch(in: text, options: [], range: range) != nil }
     }
@@ -1298,13 +1330,8 @@ public class ApproovService {
         }
         let bindingValue = bindHeader.isEmpty ? nil : headerValue(bindHeader, in: allHeaders)
         let approovResult = fetchToken(for: url, bindingValue: bindingValue)
-        recordLastARC(approovResult)
+        processFetch(approovResult, isTokenFetch: true)
         log(.debug, "ApproovService: updateRequest \(hostname): \(approovResult.loggableToken())")
-        // log if a configuration update is received and call fetchConfig to clear the update state
-        if approovResult.isConfigChanged {
-            Approov.fetchConfig()
-            log(.info, "ApproovService: dynamic configuration update received")
-        }
         let status = approovResult.status
         sdkMessage = Approov.string(from: status)
         try checkCancellation(isCancelled, host: hostname)
@@ -1394,7 +1421,7 @@ public class ApproovService {
      * @return true if the host is listed, false otherwise
      */
     static func isListedHost(_ host: String?) -> Bool {
-        guard let host = host, let pins = Approov.getPins("public-key-sha256") else {
+        guard let host = host, let pins = ApproovPins.current() else {
             return false
         }
         let wanted = normalisedHost(host)
@@ -1466,7 +1493,7 @@ public class ApproovService {
                                outcomes: inout [ApproovPlaceholderOutcome],
                                checkCancelled: () throws -> Void) throws -> String? {
         let result = Approov.fetchSecureStringAndWait(key, nil)
-        recordLastARC(result)
+        processFetch(result)
         outcomes.append(ApproovPlaceholderOutcome(kind: kind, name: name, status: result.status))
         log(.debug, "ApproovService: \(kind == .header ? "header" : "query parameter") \(name) substitution: \(statusName(result.status)), ARC: \(result.arc)")
         try checkCancelled()
@@ -1643,6 +1670,7 @@ public class ApproovService {
 
     static func resetForTesting() {
         PinningURLSessionDelegate.resetForTesting()
+        ApproovPins.resetForTesting()
         ApproovMessageSigning.resetForTesting()
         lastARCQueue.sync { lastARC = "" }
         initializerQueue.sync {

@@ -27,9 +27,77 @@ public class ApproovURLSession: URLSession {
     // delegate used to apply pinning to connections
     var pinningURLSessionDelegate: PinningURLSessionDelegate
     
-    // URLSession with a delegate that applies pinning
-    var pinnedURLSession: URLSession
-    
+    // The underlying URLSessions, whose delegate applies pinning. URLSession checks a connection only when it
+    // opens, so a change of the pins needs a new URLSession for later tasks. The older ones stay valid until
+    // the app invalidates this session, so their tasks complete, and a delegate or a publisher that holds one
+    // can still use it. Guarded by sessionsLock.
+    private let sessionsLock = NSLock()
+    private var currentSession: URLSession
+    private var openSessions: [URLSession]
+    private var isEnding = false
+
+    // the count of ApproovPins when the current underlying session was created
+    private var connectionGeneration: Int
+
+    // the underlying URLSession for a new task
+    var pinnedURLSession: URLSession {
+        sessionsLock.lock()
+        defer { sessionsLock.unlock() }
+        let generation = ApproovPins.connectionGeneration
+        // there can be only one background session with an identifier
+        if generation != connectionGeneration && !isEnding && currentSession.configuration.identifier == nil {
+            // the cookies, credentials and cache are objects that the configuration refers to, so they stay
+            currentSession = URLSession(configuration: currentSession.configuration, delegate: pinningURLSessionDelegate,
+                                        delegateQueue: currentSession.delegateQueue)
+            openSessions.append(currentSession)
+            connectionGeneration = generation
+            ApproovService.log(.debug, "ApproovService: later tasks use new connections")
+        }
+        return currentSession
+    }
+
+    // the underlying sessions that are not invalid, or the last one if all are
+    private var underlyingSessions: [URLSession] {
+        sessionsLock.lock()
+        defer { sessionsLock.unlock() }
+        return openSessions.isEmpty ? [currentSession] : openSessions
+    }
+
+    // the last underlying session, for the settings that are the same in all
+    private var latestSession: URLSession {
+        sessionsLock.lock()
+        defer { sessionsLock.unlock() }
+        return currentSession
+    }
+
+    // takes the underlying sessions to invalidate, after which there are no new ones
+    private func endSessions() -> [URLSession] {
+        sessionsLock.lock()
+        isEnding = true
+        sessionsLock.unlock()
+        return underlyingSessions
+    }
+
+    /**
+     * Notes that an underlying session is invalid. If the app did not invalidate this session, the others are
+     * invalidated too, after their tasks finish.
+     *
+     * @param session is the underlying session
+     * @return true if it was the last one, so that this session is now invalid
+     */
+    func underlyingSessionEnded(_ session: URLSession) -> Bool {
+        sessionsLock.lock()
+        let isFirst = !isEnding
+        isEnding = true
+        openSessions.removeAll { $0 === session }
+        let remaining = openSessions
+        sessionsLock.unlock()
+        if isFirst {
+            remaining.forEach { $0.finishTasksAndInvalidate() }
+        }
+        return remaining.isEmpty
+    }
+
     // task observer used across all sessions
     static let taskObserver: ApproovSessionTaskObserver = ApproovSessionTaskObserver()
     
@@ -40,12 +108,15 @@ public class ApproovURLSession: URLSession {
     public init(configuration: URLSessionConfiguration, delegate: URLSessionDelegate?, delegateQueue: OperationQueue?) {
         self.urlSessionConfiguration = configuration
         self.pinningURLSessionDelegate = PinningURLSessionDelegate(with: delegate)
-        self.pinnedURLSession = URLSession(configuration: configuration, delegate: pinningURLSessionDelegate, delegateQueue: delegateQueue)
+        self.connectionGeneration = ApproovPins.connectionGeneration
+        self.currentSession = URLSession(configuration: configuration, delegate: pinningURLSessionDelegate, delegateQueue: delegateQueue)
+        self.openSessions = [currentSession]
         
         // note we are unable to initialize the URLSession base class as discussed here:
         // https://stackoverflow.com/questions/48158484/subclassing-factory-methods-of-urlsession-in-swift
         // this means that some methods called on URLSession extensions are not operable
         super.init()
+        pinningURLSessionDelegate.setAppSession(self)
     }
     
     /**
@@ -62,7 +133,7 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411477-configuration
      */
     public override var configuration: URLSessionConfiguration {
-        return self.pinnedURLSession.configuration
+        return latestSession.configuration
     }
 
     /**
@@ -71,7 +142,7 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411571-delegatequeue
      */
     public override var delegateQueue: OperationQueue {
-        return self.pinnedURLSession.delegateQueue
+        return latestSession.delegateQueue
     }
 
     /// Registers all task-specific Approov state as one record. The observer
@@ -84,7 +155,6 @@ public class ApproovURLSession: URLSession {
     ) {
         ApproovURLSession.taskObserver.observe(
             task: task,
-            pinningSession: pinnedURLSession,
             sessionConfig: urlSessionConfiguration,
             completionHandler: completionHandler,
             guardOnly: guardOnly
@@ -299,12 +369,50 @@ public class ApproovURLSession: URLSession {
     
     
     // MARK: Managing the Session
+    // does an action on each session in turn, and calls the handler where the last one does
+    private func forEachSession(_ sessions: [URLSession], _ action: @escaping (URLSession, @escaping () -> Void) -> Void,
+                                completionHandler: @escaping () -> Void) {
+        guard let session = sessions.first else {
+            completionHandler()
+            return
+        }
+        action(session) {
+            self.forEachSession(Array(sessions.dropFirst()), action, completionHandler: completionHandler)
+        }
+    }
+
+    // gets the tasks of each session in turn, and calls the handler where the last one does
+    private static func collectTasks(_ sessions: ArraySlice<URLSession>, found: [URLSessionTask],
+                                     completionHandler: @escaping ([URLSessionTask]) -> Void) {
+        guard let session = sessions.first else {
+            completionHandler(found)
+            return
+        }
+        session.getAllTasks { tasks in
+            collectTasks(sessions.dropFirst(), found: found + tasks, completionHandler: completionHandler)
+        }
+    }
+
+    // gets the data, upload and download tasks of each session, as collectTasks does
+    private static func collectTasksByKind(_ sessions: ArraySlice<URLSession>, data: [URLSessionDataTask],
+                                           upload: [URLSessionUploadTask], download: [URLSessionDownloadTask],
+                                           completionHandler: @escaping ([URLSessionDataTask], [URLSessionUploadTask], [URLSessionDownloadTask]) -> Void) {
+        guard let session = sessions.first else {
+            completionHandler(data, upload, download)
+            return
+        }
+        session.getTasksWithCompletionHandler { moreData, moreUpload, moreDownload in
+            collectTasksByKind(sessions.dropFirst(), data: data + moreData, upload: upload + moreUpload,
+                               download: download + moreDownload, completionHandler: completionHandler)
+        }
+    }
+
     /**
      *  Invalidates the session, allowing any outstanding tasks to finish
      *  https://developer.apple.com/documentation/foundation/urlsession/1407428-finishtasksandinvalidate
      */
     public override func finishTasksAndInvalidate() {
-        self.pinnedURLSession.finishTasksAndInvalidate()
+        endSessions().forEach { $0.finishTasksAndInvalidate() }
     }
     
     /**
@@ -313,7 +421,7 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411622-flush
      */
     public override func flush(completionHandler: @escaping () -> Void){
-        self.pinnedURLSession.flush(completionHandler: completionHandler)
+        forEachSession(underlyingSessions, { $0.flush(completionHandler: $1) }, completionHandler: completionHandler)
     }
     
     /**
@@ -321,7 +429,8 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411578-gettaskswithcompletionhandler
      */
     public override func getTasksWithCompletionHandler(_ completionHandler: @escaping ([URLSessionDataTask], [URLSessionUploadTask], [URLSessionDownloadTask]) -> Void) {
-        self.pinnedURLSession.getTasksWithCompletionHandler(completionHandler)
+        ApproovURLSession.collectTasksByKind(underlyingSessions[...], data: [], upload: [], download: [],
+                                             completionHandler: completionHandler)
     }
     
     /**
@@ -329,7 +438,7 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411618-getalltasks
      */
     public override func getAllTasks(completionHandler: @escaping ([URLSessionTask]) -> Void) {
-        self.pinnedURLSession.getAllTasks(completionHandler: completionHandler)
+        ApproovURLSession.collectTasks(underlyingSessions[...], found: [], completionHandler: completionHandler)
     }
     
     /**
@@ -337,7 +446,7 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411538-invalidateandcancel
      */
     public override func invalidateAndCancel() {
-        self.pinnedURLSession.invalidateAndCancel()
+        endSessions().forEach { $0.invalidateAndCancel() }
     }
     
     /**
@@ -346,7 +455,7 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411479-reset
      */
     public override func reset(completionHandler: @escaping () -> Void) {
-        self.pinnedURLSession.reset(completionHandler: completionHandler)
+        forEachSession(underlyingSessions, { $0.reset(completionHandler: $1) }, completionHandler: completionHandler)
     }
     
     // MARK: Instance methods
@@ -405,7 +514,7 @@ public class ApproovURLSession: URLSession {
             }
             // the task delegate must be set before the task is first resumed
             if let delegate = delegate {
-                task.delegate = PinningTaskDelegate(wrapping: delegate)
+                task.delegate = PinningTaskDelegate(wrapping: delegate, session: self)
             }
             observe(task, completionHandler: completionGate)
             task.resume()

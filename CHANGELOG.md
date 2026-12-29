@@ -25,6 +25,11 @@ Entries marked **Breaking** need a change in your app or your backend.
 - **Breaking:** Message signing is on by default. Each request that carries the token of the package gets the `install` and the `account` signature. Both cover the same components, which now include the status header.
 - **Breaking:** Message signing never fails a request. The body of an upload task and a body stream get no `Content-Digest`.
 - **Breaking:** If no signature can be produced, the `Signature`, `Signature-Input` and `Content-Digest` headers of your app stay on the request.
+- **Breaking:** A connection uses OS trust when the SDK cannot give the pins. The package logs an error that names the host.
+- **Breaking:** An excluded request is not checked against the pins. The package matches the exclusions against `https://host:port` for this, so an exclusion for only some paths does not remove the check.
+- **Breaking:** The delegate of an `ApproovURLSession` gets that session in its callbacks, not an internal `URLSession`.
+- The package reads the pins after every token fetch, and after a secure string or custom JWT fetch that reports a configuration change.
+- When the pins change, later tasks of an `ApproovURLSession` use new connections. This is also the case when protection is turned on after bypass mode, or when your app removes an exclusion. Tasks in progress complete.
 - A missing account signature gives a debug log line only, if the token has no `mskid` claim.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
 - A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.

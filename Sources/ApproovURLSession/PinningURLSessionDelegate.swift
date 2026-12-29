@@ -15,7 +15,6 @@
 // THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import Foundation
-import Approov
 import CommonCrypto
 import os.log
 
@@ -24,6 +23,27 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     
     // any optional further delegate provided
     var optionalURLDelegate: URLSessionDelegate?
+
+    // the session that the app created, which its delegate sees in place of the underlying ones; it is kept
+    // until that session is invalid, as URLSession keeps its delegate, and is guarded by appSessionLock
+    private var appSession: ApproovURLSession?
+    private let appSessionLock = NSLock()
+
+    func setAppSession(_ session: ApproovURLSession?) {
+        appSessionLock.lock()
+        let previous = appSession
+        appSession = session
+        appSessionLock.unlock()
+        // released outside the lock
+        _ = previous
+    }
+
+    // the session to give to the delegate of the app for a callback of an underlying session
+    private func visible(_ session: URLSession) -> URLSession {
+        appSessionLock.lock()
+        defer { appSessionLock.unlock() }
+        return appSession ?? session
+    }
     
     // constants to provide the SPKI headers for the public key hashes
     struct Constants {
@@ -102,7 +122,16 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  https://developer.apple.com/documentation/foundation/urlsessiondelegate/1407776-urlsession
      */
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
-        optionalURLDelegate?.urlSession?(session, didBecomeInvalidWithError: error)
+        guard let appSession = visible(session) as? ApproovURLSession else {
+            optionalURLDelegate?.urlSession?(session, didBecomeInvalidWithError: error)
+            return
+        }
+        // the app sees one session, which ends with the last underlying one
+        guard appSession.underlyingSessionEnded(session) else {
+            return
+        }
+        optionalURLDelegate?.urlSession?(appSession, didBecomeInvalidWithError: error)
+        setAppSession(nil)
     }
     
     /**
@@ -110,7 +139,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  https://developer.apple.com/documentation/foundation/urlsessiondelegate/1617185-urlsessiondidfinishevents
      */
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        optionalURLDelegate?.urlSessionDidFinishEvents?(forBackgroundURLSession: session)
+        optionalURLDelegate?.urlSessionDidFinishEvents?(forBackgroundURLSession: visible(session))
     }
     
     /**
@@ -122,7 +151,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             if let userDelegate = optionalURLDelegate,
                userDelegate.responds(to: #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:))) {
                 // delegate any challenge that is not to do with pinning
-                userDelegate.urlSession?(session, didReceive: challenge, completionHandler: completionHandler)
+                userDelegate.urlSession?(visible(session), didReceive: challenge, completionHandler: completionHandler)
             } else {
                 // We only handle server trust challenges. For all other challenge types (e.g. HTTP
                 // Basic Auth, client certificates) we have no credential to offer, so we ask the OS
@@ -141,7 +170,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         if !ApproovService.isApproovEnabled() {
             if let userDelegate = optionalURLDelegate,
                userDelegate.responds(to: #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:))) {
-                userDelegate.urlSession?(session, didReceive: challenge, completionHandler: completionHandler)
+                userDelegate.urlSession?(visible(session), didReceive: challenge, completionHandler: completionHandler)
             } else {
                 completionHandler(.performDefaultHandling, nil)
             }
@@ -179,11 +208,11 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             if let taskDelegate = optionalURLDelegate as? URLSessionTaskDelegate,
                taskDelegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:didReceive:completionHandler:))) {
                 // delegate any challenge that is not to do with pinning
-                taskDelegate.urlSession?(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+                taskDelegate.urlSession?(visible(session), task: task, didReceive: challenge, completionHandler: completionHandler)
             } else if let userDelegate = optionalURLDelegate,
                       userDelegate.responds(to: #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:))) {
                 // fall back to session-level delegate handling if provided
-                userDelegate.urlSession?(session, didReceive: challenge, completionHandler: completionHandler)
+                userDelegate.urlSession?(visible(session), didReceive: challenge, completionHandler: completionHandler)
             } else {
                 // We only handle server trust challenges. For all other challenge types (e.g. HTTP
                 // Basic Auth, client certificates) we have no credential to offer, so we ask the OS
@@ -200,10 +229,10 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         if !ApproovService.isApproovEnabled() {
             if let taskDelegate = optionalURLDelegate as? URLSessionTaskDelegate,
                taskDelegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:didReceive:completionHandler:))) {
-                taskDelegate.urlSession?(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+                taskDelegate.urlSession?(visible(session), task: task, didReceive: challenge, completionHandler: completionHandler)
             } else if let userDelegate = optionalURLDelegate,
                       userDelegate.responds(to: #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:))) {
-                userDelegate.urlSession?(session, didReceive: challenge, completionHandler: completionHandler)
+                userDelegate.urlSession?(visible(session), didReceive: challenge, completionHandler: completionHandler)
             } else {
                 completionHandler(.performDefaultHandling, nil)
             }
@@ -232,7 +261,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         // a task the layer failed reports the error it was failed with, not its cancellation
         let delivered = ApproovSessionTaskObserver.takeFailure(for: task) ?? PinningURLSessionDelegate.pinningError(replacing: error)
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
-            delegate.urlSession?(session, task: task, didCompleteWithError: delivered)
+            delegate.urlSession?(visible(session), task: task, didCompleteWithError: delivered)
         }
     }
     
@@ -285,7 +314,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         }
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate,
            delegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:))) {
-            delegate.urlSession?(session, task: task, willPerformHTTPRedirection: response, newRequest: followUp, completionHandler: protect)
+            delegate.urlSession?(visible(session), task: task, willPerformHTTPRedirection: response, newRequest: followUp, completionHandler: protect)
         } else {
             protect(followUp)
         }
@@ -298,7 +327,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate,
            delegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:needNewBodyStream:))) {
-            delegate.urlSession?(session, task: task, needNewBodyStream: completionHandler)
+            delegate.urlSession?(visible(session), task: task, needNewBodyStream: completionHandler)
         } else {
             // No delegate implementation, so there is no replacement stream to offer. The handler
             // must still be called or the task never finishes.
@@ -312,7 +341,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
-            delegate.urlSession?(session, task: task, didSendBodyData: bytesSent, totalBytesSent: totalBytesSent, totalBytesExpectedToSend: totalBytesExpectedToSend)
+            delegate.urlSession?(visible(session), task: task, didSendBodyData: bytesSent, totalBytesSent: totalBytesSent, totalBytesExpectedToSend: totalBytesExpectedToSend)
         }
     }
     
@@ -323,7 +352,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     func urlSession(_ session: URLSession, task: URLSessionTask, willBeginDelayedRequest request: URLRequest, completionHandler: @escaping (URLSession.DelayedRequestDisposition, URLRequest?) -> Void) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate,
            delegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:willBeginDelayedRequest:completionHandler:))) {
-            delegate.urlSession?(session, task:task, willBeginDelayedRequest: request, completionHandler: completionHandler)
+            delegate.urlSession?(visible(session), task:task, willBeginDelayedRequest: request, completionHandler: completionHandler)
         } else {
             completionHandler(URLSession.DelayedRequestDisposition.continueLoading, request)
         }
@@ -335,7 +364,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
-            delegate.urlSession?(session, task: task, didFinishCollecting: metrics)
+            delegate.urlSession?(visible(session), task: task, didFinishCollecting: metrics)
         }
     }
     
@@ -345,7 +374,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
-            delegate.urlSession?(session, taskIsWaitingForConnectivity: task)
+            delegate.urlSession?(visible(session), taskIsWaitingForConnectivity: task)
         }
     }
 
@@ -356,7 +385,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     @available(iOS 16.0, watchOS 9.0, *)
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
-            delegate.urlSession?(session, didCreateTask: task)
+            delegate.urlSession?(visible(session), didCreateTask: task)
         }
     }
     
@@ -367,7 +396,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     @available(iOS 17.0, macOS 14.0, watchOS 10.0, *)
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceiveInformationalResponse response: HTTPURLResponse) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
-            delegate.urlSession?(session, task: task, didReceiveInformationalResponse: response)
+            delegate.urlSession?(visible(session), task: task, didReceiveInformationalResponse: response)
         }
     }
     
@@ -379,7 +408,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStreamFrom offset: Int64, completionHandler: @escaping @Sendable (InputStream?) -> Void) {
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate,
            delegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:needNewBodyStreamFrom:completionHandler:))) {
-            delegate.urlSession?(session, task: task, needNewBodyStreamFrom: offset, completionHandler: completionHandler)
+            delegate.urlSession?(visible(session), task: task, needNewBodyStreamFrom: offset, completionHandler: completionHandler)
         } else {
             // As above: no implementation means no stream to offer, but the handler must be called.
             completionHandler(nil)
@@ -403,7 +432,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     {
         if let delegate = optionalURLDelegate as? URLSessionDataDelegate,
            delegate.responds(to: #selector(URLSessionDataDelegate.urlSession(_:dataTask:didReceive:completionHandler:))) {
-            delegate.urlSession?(session, dataTask: dataTask, didReceive: response, completionHandler: completionHandler)
+            delegate.urlSession?(visible(session), dataTask: dataTask, didReceive: response, completionHandler: completionHandler)
         } else {
             completionHandler(URLSession.ResponseDisposition.allow)
         }
@@ -415,7 +444,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didBecome downloadTask: URLSessionDownloadTask) {
         if let delegate = optionalURLDelegate as? URLSessionDataDelegate {
-            delegate.urlSession?(session, dataTask: dataTask, didBecome: downloadTask)
+            delegate.urlSession?(visible(session), dataTask: dataTask, didBecome: downloadTask)
         }
     }
     
@@ -425,7 +454,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didBecome streamTask: URLSessionStreamTask) {
         if let delegate = optionalURLDelegate as? URLSessionDataDelegate {
-            delegate.urlSession?(session, dataTask: dataTask, didBecome: streamTask)
+            delegate.urlSession?(visible(session), dataTask: dataTask, didBecome: streamTask)
         }
     }
     
@@ -435,7 +464,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         if let delegate = optionalURLDelegate as? URLSessionDataDelegate {
-            delegate.urlSession?(session,dataTask: dataTask, didReceive: data)
+            delegate.urlSession?(visible(session),dataTask: dataTask, didReceive: data)
         }
     }
     
@@ -446,7 +475,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, willCacheResponse proposedResponse: CachedURLResponse, completionHandler: @escaping (CachedURLResponse?) -> Void) {
         if let delegate = optionalURLDelegate as? URLSessionDataDelegate,
            delegate.responds(to: #selector(URLSessionDataDelegate.urlSession(_:dataTask:willCacheResponse:completionHandler:))) {
-            delegate.urlSession?(session, dataTask: dataTask, willCacheResponse: proposedResponse, completionHandler: completionHandler)
+            delegate.urlSession?(visible(session), dataTask: dataTask, willCacheResponse: proposedResponse, completionHandler: completionHandler)
         } else {
             completionHandler(proposedResponse)
         }
@@ -466,7 +495,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         if let delegate = optionalURLDelegate as? URLSessionDownloadDelegate {
-            delegate.urlSession(session, downloadTask: downloadTask, didFinishDownloadingTo: location)
+            delegate.urlSession(visible(session), downloadTask: downloadTask, didFinishDownloadingTo: location)
         }
     }
     
@@ -476,7 +505,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didResumeAtOffset: Int64, expectedTotalBytes: Int64) {
         if let delegate = optionalURLDelegate as? URLSessionDownloadDelegate {
-            delegate.urlSession?(session, downloadTask: downloadTask, didResumeAtOffset: didResumeAtOffset, expectedTotalBytes: expectedTotalBytes)
+            delegate.urlSession?(visible(session), downloadTask: downloadTask, didResumeAtOffset: didResumeAtOffset, expectedTotalBytes: expectedTotalBytes)
         }
     }
     
@@ -486,7 +515,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         if let delegate = optionalURLDelegate as? URLSessionDownloadDelegate {
-            delegate.urlSession?(session, downloadTask: downloadTask, didWriteData: didWriteData, totalBytesWritten: totalBytesWritten, totalBytesExpectedToWrite: totalBytesExpectedToWrite)
+            delegate.urlSession?(visible(session), downloadTask: downloadTask, didWriteData: didWriteData, totalBytesWritten: totalBytesWritten, totalBytesExpectedToWrite: totalBytesExpectedToWrite)
         }
     }
     
@@ -573,12 +602,17 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             throw ApproovError.pinningError(message: "Error during Certificate Trust Evaluation for host \(challenge.protectionSpace.host)")
         }
         
-        // get the dynamic pins from Approov; once initialized the SDK always has them, so pins that
-        // cannot be read fail the connection closed
+        // an excluded host relies on OS trust
         let host = challenge.protectionSpace.host
-        guard let approovPins = Approov.getPins("public-key-sha256") else {
-            ApproovService.log(.error, "ApproovService: pin verification: pins unavailable for \(host)")
-            return nil
+        if ApproovService.isExcludedConnection(host: host, port: challenge.protectionSpace.port) {
+            ApproovService.log(.debug, "ApproovService: pin verification \(host) excluded")
+            return serverTrust
+        }
+
+        // the connection relies on OS trust while the pins cannot be read
+        guard let approovPins = ApproovPins.current() else {
+            ApproovService.log(.error, "ApproovService: pin verification: pins cannot be read, so the connection to \(host) relies on OS trust")
+            return serverTrust
         }
 
         // the pins for the host, looked up without regard to case or a trailing dot; a host that is not
@@ -642,7 +676,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     @objc(URLSession:webSocketTask:didOpenWithProtocol:)
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         if let delegate = optionalURLDelegate as? URLSessionWebSocketDelegate {
-            delegate.urlSession?(session, webSocketTask: webSocketTask, didOpenWithProtocol: `protocol`)
+            delegate.urlSession?(visible(session), webSocketTask: webSocketTask, didOpenWithProtocol: `protocol`)
         }
     }
 
@@ -654,7 +688,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         if let delegate = optionalURLDelegate as? URLSessionWebSocketDelegate {
-            delegate.urlSession?(session, webSocketTask: webSocketTask, didCloseWith: closeCode, reason: reason)
+            delegate.urlSession?(visible(session), webSocketTask: webSocketTask, didCloseWith: closeCode, reason: reason)
         }
     }
 
