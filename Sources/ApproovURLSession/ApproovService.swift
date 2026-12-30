@@ -1013,6 +1013,22 @@ public class ApproovService {
     }
 
     /**
+     * Removes each header that the package can add, found by its name, from a request that has no protection
+     * record. These are the token, trace and status headers, the signature headers and the substitution headers.
+     *
+     * @param request is the request
+     * @return the request without these headers
+     */
+    static func removingAddedHeaders(_ request: URLRequest) -> URLRequest {
+        var stripped = request
+        let names = [getTokenHeader(), getTraceIDHeader(), getStatusHeader(), "Signature", "Signature-Input", "Content-Digest"]
+        for name in names.compactMap({ $0 }) + getSubstitutionHeaders().keys {
+            stripped.setValue(nil, forHTTPHeaderField: name)
+        }
+        return stripped
+    }
+
+    /**
      * Strips what the package added to a request it protected. A header still holding the value the package
      * installed is restored to the app's own value, or removed if the app had none, while a header the app
      * changed since is kept. In the same way, each substituted query value that is still in the URL is

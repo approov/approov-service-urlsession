@@ -267,16 +267,18 @@ public class ApproovURLSession: URLSession {
      *
      *  NOT SUPPORTED BY APPROOV. A resumed download replays a request whose Approov token was
      *  embedded in the resume data and has since expired, so no valid token can be presented and
-     *  none is added. Start a fresh downloadTask instead.
+     *  none is added. Start a fresh downloadTask instead. On a redirect, the headers that the package
+     *  can add are removed by name, and the target gets no protection.
      *
      *  The override is kept rather than removed: without it the inherited URLSession implementation
      *  would run against a base class this subclass cannot initialise.
      */
     @available(*, deprecated, message: "Not supported by Approov. A resumed download replays a request whose Approov token was embedded in the resume data and has since expired, so no valid token can be presented and none is added. Start a fresh downloadTask instead.")
     public override func downloadTask(withResumeData: Data) -> URLSessionDownloadTask {
-        let task = self.pinnedURLSession.downloadTask(withResumeData: withResumeData)
-        // this task has no registration, so its start is noted here
-        PinningURLSessionDelegate.noteStart(of: task)
+        let session = pinnedURLSession
+        let task = session.downloadTask(withResumeData: withResumeData)
+        PinningURLSessionDelegate.noteResumedDownload(task)
+        observe(task, in: session, guardOnly: true)
         return task
     }
     
@@ -286,16 +288,21 @@ public class ApproovURLSession: URLSession {
      *
      *  NOT SUPPORTED BY APPROOV. A resumed download replays a request whose Approov token was
      *  embedded in the resume data and has since expired, so no valid token can be presented and
-     *  none is added. Start a fresh downloadTask instead.
+     *  none is added. Start a fresh downloadTask instead. On a redirect, the headers that the package
+     *  can add are removed by name, and the target gets no protection.
      *
      *  The override is kept rather than removed: without it the inherited URLSession implementation
      *  would run against a base class this subclass cannot initialise.
      */
     @available(*, deprecated, message: "Not supported by Approov. A resumed download replays a request whose Approov token was embedded in the resume data and has since expired, so no valid token can be presented and none is added. Start a fresh downloadTask instead.")
     public override func downloadTask(withResumeData: Data, completionHandler: @escaping (URL?, URLResponse?, Error?) -> Void) -> URLSessionDownloadTask {
-        let task = self.pinnedURLSession.downloadTask(withResumeData: withResumeData, completionHandler: completionHandler)
-        // this task has no registration, so its start is noted here
-        PinningURLSessionDelegate.noteStart(of: task)
+        let gate = ApproovTaskCompletionGate<URL>(handler: completionHandler)
+        let session = pinnedURLSession
+        let task = session.downloadTask(withResumeData: withResumeData) { location, response, error in
+            gate.complete(value: location, response: response, error: error)
+        }
+        PinningURLSessionDelegate.noteResumedDownload(task)
+        observe(task, in: session, completionHandler: gate, guardOnly: true)
         return task
     }
     

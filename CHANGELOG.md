@@ -74,6 +74,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - A task that your app cancels reports the cancellation, also after an earlier task to the same host failed the connection check.
 - A later change to the `URLSessionConfiguration` object of your app has no effect on a session that exists.
 - A task that the package cannot process gives `ApproovError.permanentError` on the delegate queue, to the completion handler or to your delegate.
+- When a server redirects a download from resume data, the package removes the token, trace, status and signature headers, `Content-Digest` and each substitution header. It adds no protection to the redirected request.
 - The log line for a secure string substitution includes the rejection reasons. The outcomes of `fetchSecureString` and `fetchCustomJWT` are logged at the debug level.
 
 ### Added

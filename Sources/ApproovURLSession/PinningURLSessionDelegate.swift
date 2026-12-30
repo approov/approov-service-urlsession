@@ -308,6 +308,12 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             forwardRedirect(session, task: task, response: response, request: request, completionHandler: completionHandler)
             return
         }
+        // the request of a resumed download has no record, and its target gets no protection
+        if PinningURLSessionDelegate.isResumedDownload(task) {
+            forwardRedirect(session, task: task, response: response, request: ApproovService.removingAddedHeaders(request),
+                            completionHandler: completionHandler)
+            return
+        }
         // the target is a new request, which the delegate of the app gets as if the app wrote it, and the
         // package then processes the one that the delegate returns
         let record = ApproovService.protectionRecord(of: task.currentRequest) ?? ApproovService.protectionRecord(of: request)
@@ -737,6 +743,23 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     // keys for what is noted on a task: the number of refusals when it started, and that its last request was sent
     private static var startKey: UInt8 = 0
     private static var sentKey: UInt8 = 0
+
+    // key for the mark on a download from resume data
+    private static var resumedKey: UInt8 = 0
+
+    /**
+     * Marks a download from resume data. That data keeps the headers of the request, but not the record of
+     * what the package added.
+     *
+     * @param task is the task that resumes the download
+     */
+    static func noteResumedDownload(_ task: URLSessionTask) {
+        objc_setAssociatedObject(ApproovSessionTaskObserver.observableTask(for: task) ?? task, &resumedKey, true, .OBJC_ASSOCIATION_RETAIN)
+    }
+
+    private static func isResumedDownload(_ task: URLSessionTask) -> Bool {
+        return objc_getAssociatedObject(task, &resumedKey) != nil
+    }
 
     /**
      * Records that the pin check refused a connection, so that the cancellation of a task that waited for it

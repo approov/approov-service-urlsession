@@ -93,8 +93,8 @@ class ApproovSessionTaskObserver: NSObject {
         let completionHandler: ApproovTaskCompletionHandling?
         /// When true the task is watched only to reject a delegate that would decide server trust.
         /// No Approov token is fetched and the request is not mutated. Used for task types the
-        /// request pipeline cannot process, currently WebSockets, whose wss:// URL is rejected by
-        /// the token fetch as a bad url.
+        /// request pipeline does not process: WebSockets, whose wss:// URL is rejected by the token
+        /// fetch as a bad url, and downloads from resume data.
         let guardOnly: Bool
         /// Owning the observation token means observation stops when this registration is
         /// released, with no manual addObserver/removeObserver pairing to get wrong.
@@ -390,8 +390,8 @@ class ApproovSessionTaskObserver: NSObject {
         }
 
         // A guard-only task is watched for the delegate check above and nothing else. The request
-        // pipeline cannot process it: fetching a token for a wss:// URL fails with "bad url", and
-        // running it here would cancel every WebSocket. Resume and leave it alone.
+        // pipeline does not process it: fetching a token for a wss:// URL fails with "bad url", and
+        // a download from resume data sends the request in that data. Resume and leave it alone.
         if registration.guardOnly {
             finish(task, registration)
             task.resume()
