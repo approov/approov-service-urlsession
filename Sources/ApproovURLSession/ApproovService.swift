@@ -1067,7 +1067,7 @@ public class ApproovService {
         // try and fetch the secure string
         let approovResult = Approov.fetchSecureStringAndWait(key, newDef)
         processFetch(approovResult)
-        log(.info, "ApproovService: fetchSecureString: \(type): \(statusName(approovResult.status))")
+        log(.debug, "ApproovService: fetchSecureString: \(type): \(describe(approovResult))")
 
         try checkFetch(approovResult, call: "fetchSecureString \(type) for \(key)", allowsUnknownKey: true)
         return approovResult.secureString
@@ -1091,7 +1091,7 @@ public class ApproovService {
         // fetch the custom JWT
         let approovResult = Approov.fetchCustomJWTAndWait(payload)
         processFetch(approovResult)
-        log(.info, "ApproovService: fetchCustomJWT: \(statusName(approovResult.status))")
+        log(.debug, "ApproovService: fetchCustomJWT: \(describe(approovResult))")
 
         try checkFetch(approovResult, call: "fetchCustomJWT")
         return approovResult.token
@@ -1473,6 +1473,12 @@ public class ApproovService {
         }
     }
 
+    // the outcome of a fetch for a log line: the status and the ARC, and the rejection reasons if there are any
+    private static func describe(_ result: ApproovTokenFetchResult) -> String {
+        let outcome = "\(statusName(result.status)), ARC: \(result.arc)"
+        return result.rejectionReasons.isEmpty ? outcome : outcome + ", rejection reasons: \(result.rejectionReasons)"
+    }
+
     // looks up the secure string for a placeholder, and gives it only if the status is SUCCESS
     private static func lookUp(key: String, kind: ApproovPlaceholderOutcome.Kind, name: String,
                                outcomes: inout [ApproovPlaceholderOutcome],
@@ -1480,7 +1486,7 @@ public class ApproovService {
         let result = Approov.fetchSecureStringAndWait(key, nil)
         processFetch(result)
         outcomes.append(ApproovPlaceholderOutcome(kind: kind, name: name, status: result.status))
-        log(.debug, "ApproovService: \(kind == .header ? "header" : "query parameter") \(name) substitution: \(statusName(result.status)), ARC: \(result.arc)")
+        log(.debug, "ApproovService: \(kind == .header ? "header" : "query parameter") \(name) substitution: \(describe(result))")
         try checkCancelled()
         return result.status == .success ? result.secureString : nil
     }

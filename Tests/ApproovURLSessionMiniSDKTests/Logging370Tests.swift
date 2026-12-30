@@ -18,6 +18,8 @@ import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
+import ObjectiveC
+import Approov
 
 /// Every line the package writes goes through its logging level: OFF writes nothing, the loggable
 /// token and per-request substitution lines are DEBUG only, an invalid exclusion pattern is an
@@ -86,6 +88,45 @@ final class Logging370Tests: XCTestCase {
         let substitution = written().filter { $0.1.contains("Api-Key") }
         XCTAssertEqual(substitution.map { $0.0 }, [.debug])
         XCTAssertTrue(substitution.first?.1.contains("ARC: \(ApproovService.getLastARC())") ?? false, "no ARC: \(substitution)")
+    }
+
+    // gives each fetch result the rejection reasons while the body runs
+    private func withRejectionReasons(_ reasons: String, _ body: () throws -> Void) throws {
+        let result = Approov.fetchTokenAndWait(targetURL.absoluteString)
+        let method = try XCTUnwrap(class_getInstanceMethod(object_getClass(result), NSSelectorFromString("rejectionReasons")))
+        let block: @convention(block) (AnyObject) -> NSString = { _ in reasons as NSString }
+        let original = method_setImplementation(method, imp_implementationWithBlock(block))
+        defer { method_setImplementation(method, original) }
+        try body()
+    }
+
+    func testSubstitutionLineHasTheRejectionReasonsIfThereAreAny() throws {
+        ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
+        ApproovService.setLoggingLevel(.debug)
+        var request = URLRequest(url: targetURL)
+        request.setValue("missing-key", forHTTPHeaderField: "Api-Key")
+        for (reasons, isLogged) in [("rooted, debug", true), ("", false)] {
+            let count = written().count
+            try withRejectionReasons(reasons) { _ = processed(request, sessionConfig: nil) }
+            let line = try XCTUnwrap(written().dropFirst(count).first { $0.1.contains("Api-Key substitution") }).1
+            XCTAssertEqual(line.contains("rejection reasons"), isLogged, line)
+            XCTAssertTrue(line.contains(reasons) || !isLogged, line)
+        }
+    }
+
+    func testDirectFetchOutcomesAreOnlyAtDebug() throws {
+        let calls: [(String, () -> Void)] = [
+            ("fetchSecureString: lookup", { _ = try? ApproovService.fetchSecureString(key: "missing-key", newDef: nil) }),
+            ("fetchCustomJWT", { _ = try? ApproovService.fetchCustomJWT(payload: "{}") }),
+        ]
+        for (name, call) in calls {
+            ApproovService.setLoggingLevel(.info)
+            call()
+            XCTAssertEqual(written(containing: name), [], name)
+            ApproovService.setLoggingLevel(.debug)
+            call()
+            XCTAssertEqual(written(containing: name), [.debug], name)
+        }
     }
 
     func testInvalidExclusionPatternIsAnError() {
