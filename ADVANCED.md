@@ -244,7 +244,7 @@ The Approov token is a bearer token: whoever copies it can use it until it expir
 
 A request whose connection fails the check fails with `NSURLErrorServerCertificateUntrusted`. A failure logs an error that names the host, such as `ApproovService: pin verification failed for api.example.com with no match for 2 pins`.
 
-The package reads the pins after every token fetch. When they change, later tasks of the session use new connections, which the package checks against the new pins. Tasks in progress complete on their connections. The task whose own token fetch brings the new pins is already in progress, so it can still use an open connection. The package also reads the pins after each `initialize` that the SDK accepts, and later tasks then use new connections.
+The package reads the pins after every token fetch. When they change, later tasks of the session use new connections, which the package checks against the new pins. Tasks in progress complete on their connections. The task whose own token fetch brings the new pins is already in progress, so it can still use an open connection. The package also reads the pins after each new initialization, and later tasks then use new connections. Once protection is on, an `initialize` with the same values changes nothing.
 
 In these cases the connection relies on the trust of the operating system alone:
 

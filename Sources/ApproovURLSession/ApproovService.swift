@@ -241,6 +241,7 @@ public class ApproovService {
             }
 
             // the SDK is the only judge of a second call, so each config string goes to it
+            var isNewInitialization = true
             do {
                 try Approov.initialize(config, updateConfig: "auto", comment: comment)
                 log(.info, "ApproovService: initialize: Approov SDK initialized")
@@ -253,17 +254,22 @@ public class ApproovService {
                     throw error
                 }
                 log(.info, "ApproovService: initialize: Approov SDK already initialized")
+                isNewInitialization = false
             }
             serviceIsInitialized = true
+            // other code can initialize the SDK first, and then this call only turns protection on
+            let needsNewConnections = isNewInitialization || !protectionIsEnabled
             if !protectionIsEnabled {
                 protectionIsEnabled = true
                 // Must match the top CHANGELOG entry (in lock-step with Package.swift releaseTAG
                 // and the podspec s.version); bump all three in a PR before tagging a release.
                 Approov.setUserProperty("approov-service-urlsession/4.0.0")
             }
-            // the connections that are open can be ones that these pins do not accept
-            ApproovPins.read()
-            ApproovPins.requireNewConnections()
+            if needsNewConnections {
+                // the connections that are open can be ones that these pins do not accept
+                ApproovPins.read()
+                ApproovPins.requireNewConnections()
+            }
         }
     }
 

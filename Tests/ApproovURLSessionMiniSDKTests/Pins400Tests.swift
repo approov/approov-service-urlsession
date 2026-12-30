@@ -240,6 +240,7 @@ final class Pins400Tests: XCTestCase {
         let short = Data(repeating: 0, count: 31).base64EncodedString()
         for bad in ["not a pin", "", short, "sha256/" + otherPin, String(otherPin.dropLast())] {
             ApproovService.resetForTesting()
+            MockSDKAttesterProxyController.resetSdkForTesting()
             lock.lock(); lines = []; lock.unlock()
             setPins([otherPin, bad])
             try initialize()
@@ -359,13 +360,28 @@ final class Pins400Tests: XCTestCase {
         XCTAssertFalse(early.pinnedURLSession === beforeInitialize)
         let protected = session.pinnedURLSession
         XCTAssertFalse(protected === bypass)
+        // a call that the SDK reports as already initialized changes nothing
+        try initialize()
+        XCTAssertTrue(session.pinnedURLSession === protected)
+        // a new initialization of the SDK
+        MockSDKAttesterProxyController.resetSdkForTesting()
         setPins([testPin])
         try initialize()
         XCTAssertEqual(pinsInUse(), [testPin])
         let second = session.pinnedURLSession
         XCTAssertFalse(second === protected)
         try initialize()
-        XCTAssertFalse(session.pinnedURLSession === second, "the pins are the same")
+        XCTAssertTrue(session.pinnedURLSession === second)
+    }
+
+    func testLaterTasksUseNewConnectionsWhenOtherCodeInitializedTheSDK() throws {
+        let session = ApproovURLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let first = session.pinnedURLSession
+        try Approov.initialize(testAccountID, updateConfig: "auto", comment: nil)
+        try initialize()
+        XCTAssertEqual(pinsInUse(), [otherPin])
+        XCTAssertFalse(session.pinnedURLSession === first)
     }
 
     func testLaterTasksUseNewConnectionsWhenAnExclusionIsRemoved() throws {

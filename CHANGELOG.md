@@ -63,7 +63,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - **Breaking:** The package processes each redirect as a new request for its target, also if it changed nothing in the first request.
 - **Breaking:** The package never changes the URL of a redirect target. It substitutes query parameters only if the URL is equal to the URL that your app wrote.
 - The package reads the pins after every token fetch, and after a secure string or custom JWT fetch that reports a configuration change.
-- When the pins change, later tasks of an `ApproovURLSession` use new connections. This is also the case after each `initialize` that the SDK accepts, or when your app removes an exclusion. Tasks in progress complete.
+- When the pins change, later tasks of an `ApproovURLSession` use new connections. This is also the case after each new initialization, or when your app removes an exclusion. Tasks in progress complete.
 - A missing account signature gives a debug log line only, if the token has no `mskid` claim.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
 - When your app sends a protected request again with a changed URL, the package first puts each placeholder back into the query.
