@@ -1527,10 +1527,11 @@ public class ApproovService {
      * @return the occurrences in order
      */
     static func queryOccurrences(in urlString: String) -> [QueryOccurrence] {
-        guard let queryStart = urlString.firstIndex(of: "?") else {
+        // a "?" after the first "#" is part of the fragment
+        let queryEnd = urlString.firstIndex(of: "#") ?? urlString.endIndex
+        guard let queryStart = urlString[..<queryEnd].firstIndex(of: "?") else {
             return []
         }
-        let queryEnd = urlString[queryStart...].firstIndex(of: "#") ?? urlString.endIndex
         var occurrences: [QueryOccurrence] = []
         var fieldStart = urlString.index(after: queryStart)
         while fieldStart <= queryEnd {

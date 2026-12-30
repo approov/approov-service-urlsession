@@ -168,4 +168,12 @@ final class SecureStrings400Tests: XCTestCase {
             }
         }
     }
+
+    func testAFragmentIsNotAQuery() throws {
+        for (written, sent) in [("#frag?k=own-key", "#frag?k=own-key"), ("?x=1#frag?k=own-key", "?x=1#frag?k=own-key"),
+                                ("?k=own-key#frag?k=own-key", "?k=secret-value#frag?k=own-key")] {
+            XCTAssertEqual(try send(written).url?.absoluteString, base + "/a" + sent)
+        }
+        XCTAssertEqual(lookups(), ["own-key"])
+    }
 }
