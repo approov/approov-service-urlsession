@@ -9,7 +9,7 @@
 
 This package adds [Approov](https://www.approov.io) to an iOS or watchOS app that uses `URLSession`. After you initialize it, the package adds an Approov token to each request that your app sends to your API domains through an `ApproovURLSession`. The token, a signed JWT, provides proof of attestation. Your backend checks it to decide whether to accept or reject the request. A valid token shows that the request came from a genuine, unmodified copy of your app on a device that passed Approov's checks.
 
-The package also checks the TLS connection to each of your API domains. A request goes ahead only if both the operating system and the [Managed Trust Roots](https://docs.approov.io/security-configuration/dynamic-pinning/#managed-trust-roots) configuration in your Approov account trust the connection. [Connection validation](ADVANCED.md#connection-validation) has the details.
+The package also checks the TLS connection to each of your API domains. The operating system must trust the connection. The certificate chain must also match the pins of the domain, or else the [Managed Trust Roots](https://docs.approov.io/security-configuration/dynamic-pinning/#managed-trust-roots) of your Approov account. In some cases the package relies on the trust of the operating system alone. [Connection validation](ADVANCED.md#connection-validation) lists them.
 
 When a request to one of your API domains gets a token, it carries the token header, the status header and the `install` signature. It also carries the `account` signature if your account has a message signing secret. It goes out on a checked connection. [What each request carries](ADVANCED.md#what-each-request-carries) gives the other cases, such as a failed token fetch or a secrets-only domain.
 

@@ -55,7 +55,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - **Breaking:** Message signing is on by default. Each request that carries the token of the package gets the `install` and the `account` signature. Both cover the same components, which now include the status header.
 - **Breaking:** Message signing never fails a request. The body of an upload task and a body stream get no `Content-Digest`.
 - **Breaking:** If no signature can be produced, the `Signature`, `Signature-Input` and `Content-Digest` headers of your app stay on the request.
-- **Breaking:** A connection uses OS trust when the SDK cannot give the pins. The package logs an error that names the host.
+- **Breaking:** A connection uses OS trust when the SDK cannot give the pins, or when a pin is not the base64 form of a SHA-256 hash. The package logs an error that names the host.
 - **Breaking:** An excluded request is not checked against the pins. The package matches the exclusions against `https://host:port` for this, so an exclusion for only some paths does not remove the check.
 - **Breaking:** The delegate of an `ApproovURLSession` gets that session in its callbacks, not an internal `URLSession`.
 - **Breaking:** `dataTaskPublisherWithApproov(for:)` returns one `AnyPublisher<URLSession.DataTaskPublisher.Output, Error>`. It processes the request when a subscriber asks for data, and gives an error of the package to the subscriber.
@@ -63,13 +63,18 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - **Breaking:** The package processes each redirect as a new request for its target, also if it changed nothing in the first request.
 - **Breaking:** The package never changes the URL of a redirect target. It substitutes query parameters only if the URL is equal to the URL that your app wrote.
 - The package reads the pins after every token fetch, and after a secure string or custom JWT fetch that reports a configuration change.
-- When the pins change, later tasks of an `ApproovURLSession` use new connections. This is also the case when protection is turned on after bypass mode, or when your app removes an exclusion. Tasks in progress complete.
+- When the pins change, later tasks of an `ApproovURLSession` use new connections. This is also the case after each `initialize` that the SDK accepts, or when your app removes an exclusion. Tasks in progress complete.
 - A missing account signature gives a debug log line only, if the token has no `mskid` claim.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
 - When your app sends a protected request again with a changed URL, the package first puts each placeholder back into the query.
 - A header of the request counts before one of the session configuration, whatever the case of their names.
 - The package does not look for query parameters in the fragment of a URL.
 - A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
+- When your app cancels the Swift task that awaits a `WithApproov` method, the request is canceled, and the method throws the cancellation error of `URLSession`.
+- A task that your app cancels reports the cancellation, also after an earlier task to the same host failed the connection check.
+- A later change to the `URLSessionConfiguration` object of your app has no effect on a session that exists.
+- A task that the package cannot process gives `ApproovError.permanentError` on the delegate queue, to the completion handler or to your delegate.
+- The log line for a secure string substitution includes the rejection reasons. The outcomes of `fetchSecureString` and `fetchCustomJWT` are logged at the debug level.
 
 ### Added
 - `setRequestDecider(_:)` sets a function that decides, for each request, if it goes ahead. The function gets the host, the token fetch status, the ARC and the status of each secure string that the package looked up.

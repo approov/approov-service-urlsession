@@ -18,6 +18,8 @@ A request that fails gives its error once: to the completion handler, the `async
 * A `URLError` with the code `.unknown` when a token or trace ID from the SDK has a character that a header cannot carry. The message names the header and never quotes the value.
 * An `ApproovError.permanentError` when a library wraps the task in an object that hides it from the package.
 
+Read the status from the error, not from its message.
+
 A secure string outcome never fails a request. Signing never fails a request.
 
 `ApproovError` has these cases:
@@ -179,7 +181,7 @@ You can set the level at any time. The Approov SDK's own logging is not affected
 
 ## setBindingHeader
 
-Sets a binding `header` for [token binding](ADVANCED.md#token-binding). If the header is present on a request, its SHA256 hash is given to Approov, and the issued token carries the matching `pay` claim. An empty string turns token binding off.
+Sets a binding `header` for [token binding](ADVANCED.md#token-binding). If the header is present on a request, its SHA256 hash is given to Approov, and the issued token carries the matching `pay` claim. Bind the token to a header that each API request has. Otherwise a token keeps the last bound value. An empty string turns token binding off.
 
 ```swift
 static func setBindingHeader(header: String)
@@ -231,7 +233,7 @@ static func removeExclusionURLRegex(urlRegex: String)
 static func getExclusionURLRegexs() -> Dictionary<String, NSRegularExpression>
 ```
 
-The connection check is removed only if the expression also matches the scheme, host and port alone, such as `https://api.example.com:443`. The connection then uses OS trust only. **Excluding a whole API domain also removes its connection check.**
+The connection check is removed only if the expression also matches the scheme, host and port alone, such as `https://api.example.com:443`. **Excluding a whole API domain also removes its connection check.**
 
 An invalid regular expression is logged as an error and nothing is added.
 
@@ -279,7 +281,7 @@ The request decider does not apply. A network status throws `ApproovError.networ
 
 ## fetchSecureString
 
-Fetches the [secure string](https://approov.io/docs/latest/approov-usage-documentation/#secure-strings) with the given `key`, or defines a new one. With `newDef` set to `nil`, it looks up the secure string. It returns `nil` if no secure string is defined for `key`. With `newDef` not `nil`, it defines a secure string for this app instance and returns the new value. An empty `newDef` removes the entry. Never cache the returned string.
+Fetches the [secure string](https://approov.io/docs/latest/approov-usage-documentation/#secure-strings) with the given `key`, or defines a new one. With `newDef` set to `nil`, it looks up the secure string. It returns `nil` if no secure string is defined for `key`. With `newDef` not `nil`, it defines a secure string for this app instance and returns the new value. An empty `newDef` removes the entry. A secure string can be any UTF-8 string. Never cache the returned string.
 
 ```swift
 static func fetchSecureString(key: String, newDef: String?) throws -> String?
@@ -337,7 +339,7 @@ A `URLSession` that protects the tasks that you create with it. It has the initi
 
 When the pins change, or protection turns on, later tasks use new connections. Your app still sees one session. Methods such as `getAllTasks` and `invalidateAndCancel` cover all its tasks. When you no longer need a session, invalidate it, as with any `URLSession`.
 
-[What the package does not support](ADVANCED.md#what-the-package-does-not-support) lists the sessions and tasks that get no protection, or only a part of it.
+[What the package does not support](ADVANCED.md#what-the-package-does-not-support) lists the sessions and tasks that get no protection, or only a part of it. `ApproovURLSession.shared` is the plain shared `URLSession`, without protection. Upload tasks from resume data and stream tasks are not supported.
 
 ## Async methods
 
@@ -353,6 +355,8 @@ func downloadWithApproov(from url: URL, delegate: URLSessionTaskDelegate? = nil)
 ```
 
 A `delegate` applies to that task only, as with `URLSession`.
+
+If your app cancels the Swift task that awaits one of these methods, the request is canceled. The method then throws the cancellation error of `URLSession`. A request that is canceled before it is sent is not sent.
 
 ## dataTaskPublisherWithApproov
 

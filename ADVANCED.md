@@ -25,7 +25,7 @@ What the package adds to a request depends on two things:
 | :--- | :--- | :--- |
 | a token-protected domain: an API domain you added to Approov | `SUCCESS` | the token header, the status header, and the trace header when the SDK gives a trace ID. Your [secure strings](#secure-strings). The [signatures](#message-signing). A checked connection. |
 | a secrets-only domain: an API domain you added with `approov api -add <domain> -noApproovToken` | `UNPROTECTED_URL` | your secure strings. A checked connection. No token, status or trace header, and no signatures. |
-| a host not protected by Approov | `UNKNOWN_URL` | nothing. The connection relies on OS trust. |
+| a host not protected by Approov | `UNKNOWN_URL` | nothing. |
 | an API domain you added to Approov | a failure status | unless your app [stops the request](#stopping-a-request): the status header, and the trace header when the SDK gives a trace ID. No token header, no signatures and no secure strings. A checked connection. |
 | a host not protected by Approov | a failure status | nothing. |
 
@@ -82,6 +82,8 @@ do {
     // offer the user a retry
 }
 ```
+
+Read the status from the error, not from its message.
 
 The package calls the function once for each request that it processes, after the token fetch and the secure string fetches, and before the signatures. A redirect gets its own call, and so does `signRequest`. It calls the function only for an `https` request whose token fetch returned `SUCCESS` or `UNPROTECTED_URL`, or a failure status for one of your API domains. It never calls it:
 
@@ -173,7 +175,7 @@ do {
 * `isApproovServiceEnabled()` is `true` once any `initialize` succeeded, bypass mode included.
 * `isApproovProtectionEnabled()` is `true` once the SDK is initialized. It is `false` before `initialize` and in bypass mode.
 
-In bypass mode, and before any `initialize`, requests go out with no Approov processing. There is no token, signature, secure string or Approov connection check, only OS trust. The methods that call the SDK throw `ApproovError.permanentError` without calling it. This can happen when another SDK, an app extension or a background task sends a request before your app calls `initialize`.
+In bypass mode, and before any `initialize`, requests go out with no Approov processing. There is no token, signature, secure string or Approov connection check. The methods that call the SDK throw `ApproovError.permanentError` without calling it. This can happen when another SDK, an app extension or a background task sends a request before your app calls `initialize`.
 
 You can also use bypass mode as a feature flag, or while your app fetches the Approov config string remotely. A later `initialize` with the Approov config string turns Approov on. An `ApproovURLSession` you already created protects its requests from then on, and sends them on new connections. Once protection is on, the package ignores an `initialize` with an empty string.
 
@@ -191,6 +193,8 @@ ApproovService.setBindingHeader(header: "Authorization")
 
 The package reads the value from the request, or else from the `httpAdditionalHeaders` of the session configuration. Each request's token is bound to that request's own header value, also when requests with different values are in progress at once. Each new value makes the package fetch a new token. Do not call `setDataHashInToken` or `fetchToken` while requests that carry the binding header are in progress, as that can bind a token to the wrong value.
 
+Bind the token to a header that each API request has. Otherwise a token keeps the last bound value.
+
 ## Secure strings
 
 [Secure strings](https://docs.approov.io/backend-integration/secure-strings/) let you remove API keys and other secrets from your app. You put a placeholder in a request header or query parameter, and the package replaces it with the secret before the request is sent.
@@ -205,13 +209,13 @@ A request can carry several API keys, each under its own header or query paramet
 
 A secure string key has 1 to 64 characters, all from `A-Z`, `a-z`, `0-9`, `.`, `_`, `~` and `-`. The package looks up only a value that can be a key. That is the header value after its prefix, or the percent-decoded query value. The package leaves any other value as your app wrote it, for example an app token in `Authorization`. It logs a `.debug` line that names the header or the query parameter.
 
-The package substitutes a secure string only for a request with the status `SUCCESS` or `UNPROTECTED_URL`, over `https`. Only a secure string fetch that returns `SUCCESS` changes a placeholder. With any other status, the placeholder stays as your app wrote it and the request goes ahead. To get the reason, your app calls `fetchSecureString`. Header names are matched without regard to case, and a header of the request counts before one of the session configuration. A header cannot be both a binding header and a substitution header. Do not give a substitution header the name of the token header, the status header or the trace header. The secure string then replaces the value that the package set.
+The package substitutes a secure string only for a request with the status `SUCCESS` or `UNPROTECTED_URL`, over `https`. Only a secure string fetch that returns `SUCCESS` changes a placeholder. With any other status, the placeholder stays as your app wrote it and the request goes ahead. To get the reason, your app calls `fetchSecureString`. Call `fetchSecureString` first if the app must know about a rejection. Header names are matched without regard to case, and a header of the request counts before one of the session configuration. A header cannot be both a binding header and a substitution header. Do not give a substitution header the name of the token header, the status header or the trace header. The secure string then replaces the value that the package set.
 
 If your app sends a protected request again, the package first puts its placeholders back, also if your app changed the URL. It then looks them up again.
 
 On a redirect, the package substitutes query parameters only if the URL is equal to the URL that your app wrote. It never looks up a value in any other URL, because the server wrote it.
 
-The package puts a secure string into a query exactly as the Approov cloud gives it. A `+` in a query value can reach your backend as a space. A secure string that a header or a query cannot carry is not substituted. A header carries only tab and printable ASCII. Your app can get such a value with `fetchSecureString` and send it in a form that your backend accepts.
+The package puts a secure string into a query exactly as the Approov cloud gives it. A `+` in a query value can reach your backend as a space. A secure string can be any UTF-8 string. One that a header or a query cannot carry is not substituted. A header carries only tab and printable ASCII. Your app can get such a value with `fetchSecureString` and send it in a form that your backend accepts.
 
 When your backend does not receive the secret, a log line that contains `not substituted` or `substitution:` gives the reason. Most of these log lines are at `.debug` (see [Diagnostics](#diagnostics)).
 
@@ -226,7 +230,7 @@ ApproovService.addExclusionURLRegex(urlRegex: "^https://api\\.example\\.com/heal
 `URLSession` decides once for each connection if it trusts the server, and requests to any path can share that connection. For the connection check, the package thus compares each expression with the scheme, host and port alone, such as `https://api.example.com:443`:
 
 * An expression for only some paths, as above, does not match that text. The connection is still checked against the Approov pins.
-* An expression for a whole host does match it, for example `"^https://api\\.example\\.com[:/]"`. **Excluding a whole API domain also removes its Approov connection check.** The connection then uses OS trust only.
+* An expression for a whole host does match it, for example `"^https://api\\.example\\.com[:/]"`. **Excluding a whole API domain also removes its Approov connection check.**
 
 An excluded request makes no token fetch, so it does not bring new pins to the app. If your app sends only excluded requests to an API domain, call [fetchToken](REFERENCE.md#fetchtoken) from time to time, so that a pin change reaches the app.
 
@@ -240,9 +244,15 @@ The Approov token is a bearer token: whoever copies it can use it until it expir
 
 A request whose connection fails the check fails with `NSURLErrorServerCertificateUntrusted`. A failure logs an error that names the host, such as `ApproovService: pin verification failed for api.example.com with no match for 2 pins`.
 
-The package reads the pins after every token fetch. When they change, later tasks of the session use new connections, which the package checks against the new pins. Tasks in progress complete on their connections. The task whose own token fetch brings the new pins is already in progress, so it can still use an open connection.
+The package reads the pins after every token fetch. When they change, later tasks of the session use new connections, which the package checks against the new pins. Tasks in progress complete on their connections. The task whose own token fetch brings the new pins is already in progress, so it can still use an open connection. The package also reads the pins after each `initialize` that the SDK accepts, and later tasks then use new connections.
 
-When the SDK cannot give the pins, the connection uses OS trust only. The package then logs an error that names the host, and reads the pins again before the next connection that it checks.
+In these cases the connection relies on the trust of the operating system alone:
+
+* The SDK cannot give the pins, or one of the pins is not valid. A valid pin is the base64 form of a SHA-256 hash. No host then counts as pinned. The package logs an error that names the host, and reads the pins again before the next connection that it checks.
+* The host is not one of your API domains.
+* An [exclusion](#excluding-urls) matches the whole host.
+* The domain has no pins, and your account has no Managed Trust Roots. The package logs a warning.
+* The connection is made before `initialize`, or in [bypass mode](#initialization).
 
 ### Custom authentication challenges
 
@@ -271,6 +281,8 @@ If the request decider stops a redirect, your app gets that error, not the redir
 | :--- | :--- | :--- |
 | A background session, from `URLSessionConfiguration.background(withIdentifier:)` | Nothing from the package, and your app gets no error. The connection is checked only while your app runs. Your app crashes if it uses a completion handler or a `WithApproov` method, because `URLSession` does not support completion handlers in a background session. | An `ApproovURLSession` with a `.default` or `.ephemeral` configuration |
 | An `async` method of `URLSession` itself on an `ApproovURLSession`, such as `data(for:)` or `bytes(for:)` | Nothing. `URLSession` does not support these methods on a subclass, and your app crashes. | The [WithApproov methods](REFERENCE.md#async-methods) |
+| `ApproovURLSession.shared` | The request as your app wrote it. This is the plain shared `URLSession`, without protection. | An `ApproovURLSession` that your app creates |
+| An upload task from resume data, or a stream task | Nothing. The package does not support these tasks, and your app crashes. | A new upload task |
 | A WebSocket task | The upgrade request as your app wrote it, with no token and no secure string. The connection is still checked. | [fetchToken](REFERENCE.md#fetchtoken), and send the token in a header of the upgrade request or in your first message |
 | A download from resume data | The token of the first download, which can be expired | A new download |
 | A retry that `URLSession` makes for HTTP authentication | The token and the signatures of the first attempt. The package does not sign the retry again. | An `Authorization` header that your app sets on the request |
