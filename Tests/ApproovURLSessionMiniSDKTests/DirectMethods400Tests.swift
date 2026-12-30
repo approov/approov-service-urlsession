@@ -142,11 +142,12 @@ final class DirectMethods400Tests: XCTestCase {
             ("setDevKey", { try ApproovService.setDevKey(devKey: "dev-key") }),
             ("setDataHashInToken", { try ApproovService.setDataHashInToken(data: "data") }),
             ("getDeviceID", { try ApproovService.getDeviceID() }),
-            ("setInstallAttributes", { try ApproovService.setInstallAttributes("attrs") }),
             ("getServerAdjustedCurrentTimeMS", { try ApproovService.getServerAdjustedCurrentTimeMS() }),
             ("fetchToken", { try ApproovService.fetchToken(url: url) }),
             ("fetchSecureString", { try ApproovService.fetchSecureString(key: "own-key", newDef: nil) }),
             ("fetchCustomJWT", { try ApproovService.fetchCustomJWT(payload: "{}") }),
+            // last, because the SDK can fail a fetch that follows attributes that are not valid
+            ("setInstallAttributes", { try ApproovService.setInstallAttributes("attrs") }),
         ]
         for (name, run) in calls {
             XCTAssertNoThrow(try run(), name)

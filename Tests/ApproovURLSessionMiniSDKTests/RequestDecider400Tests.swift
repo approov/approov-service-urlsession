@@ -86,7 +86,7 @@ final class RequestDecider400Tests: XCTestCase {
         ApproovService.addSubstitutionQueryParam(key: "k")
         let outcomes = record()
         let host = try XCTUnwrap(URL(string: base)?.host)
-        var sent = try request("https://" + host.uppercased() + "./a?k=missing")
+        var sent = try request(base + "/a?k=missing")
         sent.setValue("own-key", forHTTPHeaderField: "Api-Key")
         sent.setValue("not a key", forHTTPHeaderField: "X-Jwt")
         nextToken("SUCCESS")
@@ -99,6 +99,14 @@ final class RequestDecider400Tests: XCTestCase {
         XCTAssertEqual(outcome.placeholders.map { $0.kind }, [.header, .queryParameter])
         XCTAssertEqual(outcome.placeholders.map { $0.name }, ["Api-Key", "k"])
         XCTAssertEqual(outcome.placeholders.map { $0.status }, [.success, .unknownKey])
+    }
+
+    func testTheHostOfTheOutcomeIsInLowerCaseWithoutATrailingDot() throws {
+        let outcomes = record()
+        let host = try XCTUnwrap(URL(string: base)?.host)
+        nextToken("NO_NETWORK")
+        _ = try ApproovService.signRequest(try request("https://" + host.uppercased() + "./a"))
+        XCTAssertEqual(outcomes.all.map { $0.host }, [host])
     }
 
     func testTheARCIsEmptyIfThereIsNone() throws {

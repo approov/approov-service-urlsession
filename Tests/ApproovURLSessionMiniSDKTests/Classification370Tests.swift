@@ -110,7 +110,7 @@ final class Classification370Tests: XCTestCase {
 
     func testAFailureCarriesNoSecureString() throws {
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
-        nextToken("REJECTED")
+        nextToken("INTERNAL_ERROR")
         let response = update(try request(base + "/a", header: "Api-Key", value: "api-key"))
         XCTAssertEqual(response.request.value(forHTTPHeaderField: "Api-Key"), "api-key", "no status for no fetch")
         XCTAssertNil(response.request.value(forHTTPHeaderField: "Approov-Token"))

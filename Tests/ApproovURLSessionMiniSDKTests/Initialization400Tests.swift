@@ -103,13 +103,22 @@ final class Initialization400Tests: XCTestCase {
     // MARK: the SDK
 
     func testEachCallWithAConfigStringGoesToTheSDKWithItsComment() throws {
-        MockSDKAttesterProxyController.clearCallLog()
+        let initializations = { MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("initialize:") } }
         for comment in ["first", nil, "", "options:a, b\u{e9} "] as [String?] {
+            // the SDK accepts one comment for each launch of the app
+            MockSDKAttesterProxyController.resetSdkForTesting()
+            ApproovService.resetForTesting()
+            MockSDKAttesterProxyController.clearCallLog()
             try ApproovService.initialize(config: testAccountID, comment: comment)
+            try ApproovService.initialize(config: testAccountID, comment: comment)
+            try ApproovService.initialize(config: "", comment: "not for the SDK")
+            let line = "initialize:" + (comment ?? "nil")
+            XCTAssertEqual(initializations(), [line, line])
         }
-        try ApproovService.initialize(config: "", comment: "not for the SDK")
-        XCTAssertEqual(MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("initialize:") },
-                       ["initialize:first", "initialize:nil", "initialize:", "initialize:options:a, b\u{e9} "])
+        MockSDKAttesterProxyController.clearCallLog()
+        XCTAssertThrowsError(try ApproovService.initialize(config: testAccountID, comment: "another"))
+        XCTAssertEqual(initializations(), ["initialize:another"])
+        XCTAssertTrue(ApproovService.isApproovEnabled())
     }
 
     func testAnErrorOfTheSDKIsThrownUnchanged() throws {

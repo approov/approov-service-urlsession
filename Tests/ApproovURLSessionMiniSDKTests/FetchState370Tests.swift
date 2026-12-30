@@ -68,9 +68,9 @@ final class FetchState370Tests: XCTestCase {
     func testGetLastARCFollowsTheMostRecentFetch() {
         nextFetch("fetchApproovToken", status: "SUCCESS", arc: "ARCFIRST")
         _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
-        nextFetch("fetchApproovToken", status: "REJECTED", arc: "ARCREJECTED")
+        nextFetch("fetchApproovToken", status: "NO_NETWORK", arc: "ARCSECOND")
         XCTAssertThrowsError(try ApproovService.fetchToken(url: targetURL.absoluteString))
-        XCTAssertEqual(ApproovService.getLastARC(), "ARCREJECTED", "a direct method's fetch is the most recent")
+        XCTAssertEqual(ApproovService.getLastARC(), "ARCSECOND", "a direct method's fetch is the most recent")
     }
 
     func testInitializeKeepsTheLastARC() throws {

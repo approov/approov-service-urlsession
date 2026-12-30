@@ -16,6 +16,7 @@
 
 import XCTest
 import Foundation
+import ObjectiveC
 import Approov
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
@@ -64,8 +65,9 @@ final class RequestContent400Tests: XCTestCase {
         return MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix(prefix) }
     }
 
-    private let failures = ["NO_NETWORK", "POOR_NETWORK", "UNTRUSTED_NETWORK", "NO_APPROOV_SERVICE", "REJECTED",
-                            "DISABLED", "INTERNAL_ERROR", "NOT_INITIALIZED"]
+    // not REJECTED: the token fetch of an app that fails attestation gives SUCCESS
+    private let failures = ["NO_NETWORK", "POOR_NETWORK", "UNTRUSTED_NETWORK", "NO_APPROOV_SERVICE", "DISABLED",
+                            "INTERNAL_ERROR", "NOT_INITIALIZED"]
 
     // MARK: one case for each kind of request
 
@@ -176,6 +178,13 @@ final class RequestContent400Tests: XCTestCase {
     }
 
     func testNoHeaderIsSentEmpty() throws {
+        nextToken("SUCCESS", token: "", traceID: "")
+        // the test SDK can make a token of its own in place of an empty one, so its result gives none
+        let result = Approov.fetchTokenAndWait(base)
+        let method = try XCTUnwrap(class_getInstanceMethod(object_getClass(result), NSSelectorFromString("token")))
+        let empty: @convention(block) (AnyObject) -> NSString = { _ in "" }
+        let original = method_setImplementation(method, imp_implementationWithBlock(empty))
+        defer { method_setImplementation(method, original) }
         nextToken("SUCCESS", token: "", traceID: "")
         let response = update(try placeholders(base))
         XCTAssertNil(response.request.value(forHTTPHeaderField: "Approov-Token"))
