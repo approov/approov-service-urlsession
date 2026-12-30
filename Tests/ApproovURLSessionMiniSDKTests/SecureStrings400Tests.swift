@@ -176,4 +176,11 @@ final class SecureStrings400Tests: XCTestCase {
         }
         XCTAssertEqual(lookups(), ["own-key"])
     }
+
+    func testALongQueryTakesLittleTime() throws {
+        let fields = (0..<5000).map { "p\($0)=v" }.joined(separator: "&")
+        let start = Date()
+        XCTAssertEqual(try send("?" + fields + "&k=own-key").url?.absoluteString, base + "/a?" + fields + "&k=secret-value")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+    }
 }

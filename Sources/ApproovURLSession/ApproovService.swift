@@ -1566,18 +1566,18 @@ public class ApproovService {
     private static func substituteQueryParams(_ request: inout URLRequest,
                                               outcomes: inout [ApproovPlaceholderOutcome],
                                               checkCancelled: () throws -> Void) throws {
-        guard let original = request.url?.absoluteString else {
+        var remaining = getSubstitutionQueryParams()
+        guard !remaining.isEmpty, let original = request.url?.absoluteString else {
             return
         }
-        var remaining = getSubstitutionQueryParams()
         var urlString = original
         // a value is only used if the number of occurrences stays the same, so the positions stay valid
-        for position in queryOccurrences(in: original).indices {
-            let occurrences = queryOccurrences(in: urlString)
-            let occurrence = occurrences[position]
-            guard remaining.remove(occurrence.name) != nil else {
+        for (position, first) in queryOccurrences(in: original).enumerated() {
+            guard remaining.remove(first.name) != nil else {
                 continue
             }
+            let occurrences = queryOccurrences(in: urlString)
+            let occurrence = occurrences[position]
             let written = String(urlString[occurrence.value])
             guard let key = written.removingPercentEncoding, isSecureStringKey(key) else {
                 log(.debug, "ApproovService: secure string query parameter \(occurrence.name) not substituted: the value cannot be a secure string key")
