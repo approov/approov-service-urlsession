@@ -272,13 +272,14 @@ final class Redirect370Tests: XCTestCase {
         let protected = processed(request, sessionConfig: nil).request
         XCTAssertEqual(protected.url?.absoluteString, base + "/a?x=1&k=secret-value&j=a%2Fb&k=last")
         // each URL that the app sets, and the one that the package starts from
-        let changes = [
-            (base + "/a?x=1&k=secret-value&j=a%2Fb&k=last&retry=1", base + "/a?x=1&k=own%2Dkey&j=two-key&k=last&retry=1"),
+        let site: String = base
+        let changes: [(String, String)] = [
+            ("\(site)/a?x=1&k=secret-value&j=a%2Fb&k=last&retry=1", "\(site)/a?x=1&k=own%2Dkey&j=two-key&k=last&retry=1"),
             ("http://other.example.com/b?k=secret-value", "http://other.example.com/b?k=own%2Dkey"),
-            (base + "/a?k=new&k=secret-value#k=secret-value", base + "/a?k=new&k=own%2Dkey#k=secret-value"),
-            (base + "/a?j=a/b&x=secret-value", base + "/a?j=two-key&x=secret-value"),
-            (base + "/a?k=third-key", base + "/a?k=third-key"),
-            (base + "/a", base + "/a"),
+            ("\(site)/a?k=new&k=secret-value#k=secret-value", "\(site)/a?k=new&k=own%2Dkey#k=secret-value"),
+            ("\(site)/a?j=a/b&x=secret-value", "\(site)/a?j=two-key&x=secret-value"),
+            ("\(site)/a?k=third-key", "\(site)/a?k=third-key"),
+            ("\(site)/a", "\(site)/a"),
         ]
         for (changed, expected) in changes {
             var again = protected
