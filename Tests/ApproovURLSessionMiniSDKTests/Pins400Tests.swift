@@ -119,11 +119,12 @@ final class Pins400Tests: XCTestCase {
 
     // MARK: helpers
 
-    private func setPins(_ pins: [String]) {
+    private func setPins(_ pins: [String], host: String? = nil) {
+        let host: String = host ?? self.host
         let list = pins.map { "\"\($0)\"" }.joined(separator: ", ")
         MockSDKAttesterProxyController.loadScenarioJSON(
-            "{\"activeCase\": \"pins\", \"cases\": {\"pins\": {\"protectedDomains\": [\"\(host!)\"], " +
-            "\"initialSecureStrings\": {\"key\": \"secret\"}, \"pins\": {\"public-key-sha256\": {\"\(host!)\": [\(list)]}}}}}")
+            "{\"activeCase\": \"pins\", \"cases\": {\"pins\": {\"protectedDomains\": [\"\(host)\"], " +
+            "\"initialSecureStrings\": {\"key\": \"secret\"}, \"pins\": {\"public-key-sha256\": {\"\(host)\": [\(list)]}}}}}")
     }
 
     private func initialize() throws {
@@ -233,6 +234,27 @@ final class Pins400Tests: XCTestCase {
         // no fetch is needed before the next connection check
         MockSDKAttesterProxyController.setPinsUnavailable(false)
         XCTAssertFalse(try accepts())
+    }
+
+    func testAPinThatIsNotValidMakesAllPinsUnreadable() throws {
+        let short = Data(repeating: 0, count: 31).base64EncodedString()
+        for bad in ["not a pin", "", short, "sha256/" + otherPin, String(otherPin.dropLast())] {
+            ApproovService.resetForTesting()
+            lock.lock(); lines = []; lock.unlock()
+            setPins([otherPin, bad])
+            try initialize()
+            XCTAssertNil(ApproovPins.current(), bad)
+            XCTAssertTrue(try accepts(), bad)
+            lock.lock()
+            let errors = lines.filter { $0.0 == .error }.map { $0.1 }
+            lock.unlock()
+            XCTAssertTrue(errors.contains { $0.contains("not valid") }, "\(bad): \(errors)")
+            XCTAssertTrue(errors.contains { $0.contains(host) }, "\(bad): \(errors)")
+            XCTAssertFalse(errors.contains { $0.contains(otherPin) }, "\(bad): \(errors)")
+            // the pins count again once each one is valid
+            try changePins([otherPin])
+            XCTAssertFalse(try accepts(), bad)
+        }
     }
 
     func testPinsReadEarlierAreNotUsedIfTheyCannotBeReadNow() throws {

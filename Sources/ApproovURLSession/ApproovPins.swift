@@ -26,8 +26,11 @@ enum ApproovPins {
     // guards the state below, and is held while the SDK gives the pins so that older pins never replace newer ones
     private static let lock = NSLock()
 
-    // the pins for each host, or nil if they are not read or the last read failed
+    // the pins for each host, or nil if they are not read, the last read failed or a pin is not valid
     private static var pins: [String: [String]]?
+
+    // the last pins that were rejected because one is not valid, which are logged once
+    private static var rejected: [String: [String]]?
 
     // the number of changes that need new connections
     private static var changes = 0
@@ -39,9 +42,26 @@ enum ApproovPins {
         return changes
     }
 
+    // tells if a pin is the base64 form of a SHA-256 hash
+    private static func isValid(_ pin: String) -> Bool {
+        guard let hash = Data(base64Encoded: pin) else {
+            return false
+        }
+        return hash.count == 32 && hash.base64EncodedString() == pin
+    }
+
     // reads the pins from the SDK, which the caller does while it holds the lock
     private static func readLocked() {
-        let latest = Approov.getPins("public-key-sha256")
+        var latest = Approov.getPins("public-key-sha256")
+        if let read = latest, !read.values.joined().allSatisfy(isValid) {
+            if rejected != read {
+                ApproovService.log(.error, "ApproovService: a pin from the Approov SDK is not valid, so no pins are used")
+            }
+            rejected = read
+            latest = nil
+        } else {
+            rejected = nil
+        }
         if let latest, latest != pins {
             // this is also the case after a failed read, when connections could open without a pin check
             changes += 1
@@ -83,6 +103,7 @@ enum ApproovPins {
         lock.lock()
         defer { lock.unlock() }
         pins = nil
+        rejected = nil
         changes = 0
     }
 }
