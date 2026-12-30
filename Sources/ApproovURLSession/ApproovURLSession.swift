@@ -501,37 +501,68 @@ public class ApproovURLSession: URLSession {
         return task
     }
     
+    // cancels the URLSession task of an async method when the app cancels the Swift task, which can come first
+    private final class TaskCancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionTask?
+        private var isCancelled = false
+
+        // starts a task, or cancels it if the Swift task is already cancelled
+        func resume(_ task: URLSessionTask) {
+            lock.lock()
+            self.task = task
+            let isCancelled = self.isCancelled
+            lock.unlock()
+            // a cancellation that comes between leaves nothing to resume
+            isCancelled ? task.cancel() : task.resume()
+        }
+
+        func cancel() {
+            lock.lock()
+            isCancelled = true
+            let task = self.task
+            lock.unlock()
+            task?.cancel()
+        }
+    }
+
     /**
      * Runs a task created on the pinned session and returns its result, for the async convenience methods below.
      * A delegate supplied by the caller is attached to the task alone, as URLSession does for its own async methods:
      * the request still uses this session's configuration and connections, callbacks the delegate does not
      * implement are delivered to the session delegate, and the task releases the delegate when it completes.
-     * Authentication challenges are still subject to Approov pinning, see PinningTaskDelegate.
+     * Authentication challenges are still subject to Approov pinning, see PinningTaskDelegate. If the app cancels the
+     * Swift task, the URLSession task is cancelled, and the method throws the cancellation error of URLSession.
      */
     private func performWithApproov<Value>(
         delegate: URLSessionTaskDelegate?,
         makeTask: (URLSession, @escaping @Sendable (Value?, URLResponse?, Error?) -> Void) -> URLSessionTask
     ) async throws -> (Value, URLResponse) {
-        return try await withCheckedThrowingContinuation { continuation in
-            let completionGate = ApproovTaskCompletionGate<Value> { value, response, error in
-                if let error = error {
-                    continuation.resume(throwing: error)
-                } else if let value = value, let response = response {
-                    continuation.resume(returning: (value, response))
-                } else {
-                    continuation.resume(throwing: URLError(.badServerResponse))
+        let cancellation = TaskCancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let completionGate = ApproovTaskCompletionGate<Value> { value, response, error in
+                    if let error = error {
+                        continuation.resume(throwing: error)
+                    } else if let value = value, let response = response {
+                        continuation.resume(returning: (value, response))
+                    } else {
+                        continuation.resume(throwing: URLError(.badServerResponse))
+                    }
                 }
+                let session = self.pinnedURLSession
+                let task = makeTask(session) { value, response, error in
+                    completionGate.complete(value: value, response: response, error: error)
+                }
+                // the task delegate must be set before the task is first resumed
+                if let delegate = delegate {
+                    task.delegate = PinningTaskDelegate(wrapping: delegate, session: self)
+                }
+                observe(task, in: session, completionHandler: completionGate)
+                cancellation.resume(task)
             }
-            let session = self.pinnedURLSession
-            let task = makeTask(session) { value, response, error in
-                completionGate.complete(value: value, response: response, error: error)
-            }
-            // the task delegate must be set before the task is first resumed
-            if let delegate = delegate {
-                task.delegate = PinningTaskDelegate(wrapping: delegate, session: self)
-            }
-            observe(task, in: session, completionHandler: completionGate)
-            task.resume()
+        } onCancel: {
+            cancellation.cancel()
         }
     }
 

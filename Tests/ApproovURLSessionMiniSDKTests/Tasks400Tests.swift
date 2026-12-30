@@ -227,6 +227,58 @@ final class Tasks400Tests: XCTestCase {
         }
     }
 
+    // MARK: cancellation of the Swift task
+
+    private typealias AsyncMethod = (name: String, send: @Sendable (ApproovURLSession) async throws -> Void)
+
+    private func asyncMethods() throws -> [AsyncMethod] {
+        let get = try request(), post = try request(method: "POST"), body = self.body, file = self.file!
+        let url = try XCTUnwrap(get.url)
+        return [
+            ("data for", { _ = try await $0.dataWithApproov(for: get) }),
+            ("data from", { _ = try await $0.dataWithApproov(from: url) }),
+            ("upload file", { _ = try await $0.uploadWithApproov(for: post, fromFile: file) }),
+            ("upload data", { _ = try await $0.uploadWithApproov(for: post, from: body) }),
+            ("download for", { _ = try await $0.downloadWithApproov(for: get) }),
+            ("download from", { _ = try await $0.downloadWithApproov(from: url) }),
+        ]
+    }
+
+    private func checkCancelled(_ result: Swift.Result<Void, Error>, _ name: String) {
+        guard case let .failure(error) = result else { return XCTFail("\(name): not cancelled") }
+        XCTAssertEqual((error as? URLError)?.code, .cancelled, "\(name): \(error)")
+        XCTAssertEqual(RedirectServer.received.count, 0, name)
+    }
+
+    func testCancellingTheSwiftTaskCancelsTheRequest() async throws {
+        let session = self.session!
+        for method in try asyncMethods() {
+            RedirectServer.received = []
+            let entered = DispatchSemaphore(value: 0), released = DispatchSemaphore(value: 0)
+            ApproovService.setRequestDecider { _ in entered.signal(); released.wait(); return .proceed }
+            let task = Task { try await method.send(session) }
+            await withCheckedContinuation { done in
+                DispatchQueue.global().async { XCTAssertEqual(entered.wait(timeout: .now() + 10), .success); done.resume() }
+            }
+            task.cancel()
+            released.signal()
+            checkCancelled(await task.result, method.name)
+        }
+    }
+
+    func testASwiftTaskThatIsAlreadyCancelledSendsAndFetchesNothing() async throws {
+        let session = self.session!
+        for method in try asyncMethods() {
+            RedirectServer.received = []
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await method.send(session)
+            }
+            checkCancelled(await task.result, method.name)
+        }
+        XCTAssertEqual(fetches, 0)
+    }
+
     // MARK: the configuration of the session
 
     func testALaterChangeOfTheConfigurationHasNoEffectOnTheSession() async throws {
