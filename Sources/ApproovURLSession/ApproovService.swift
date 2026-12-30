@@ -902,6 +902,7 @@ public class ApproovService {
         if let originalURL = original.url, let protectedURL = protected.url, originalURL != protectedURL {
             record["originalURL"] = originalURL.absoluteString
             record["protectedURL"] = protectedURL.absoluteString
+            record["query"] = substitutedValues(from: originalURL.absoluteString, to: protectedURL.absoluteString)
         }
         if headers.isEmpty && record["protectedURL"] == nil {
             return protected
@@ -911,6 +912,45 @@ public class ApproovService {
             record["method"] = original.httpMethod ?? "GET"
         }
         return settingProtection(record, on: protected)
+    }
+
+    // each query value that a substitution changed: its name, the value that the app wrote and a digest of the
+    // installed one. A substitution keeps the number and the order of the parameters.
+    private static func substitutedValues(from original: String, to protected: String) -> [[String: String]] {
+        return zip(queryOccurrences(in: original), queryOccurrences(in: protected)).compactMap { before, after in
+            let written = String(original[before.value])
+            let installed = String(protected[after.value])
+            return written == installed ? nil : ["name": before.name, "app": written, "installed": queryValueDigest(installed)]
+        }
+    }
+
+    // a digest of the decoded query value, so that a URL that the app encoded again still matches
+    private static func queryValueDigest(_ value: String) -> String {
+        return headerDigest(value.removingPercentEncoding ?? value)
+    }
+
+    /**
+     * Puts the placeholders of the app back into a URL that the app changed after a substitution. Each
+     * parameter that still has the installed value gets the one that the app wrote. Nothing else changes.
+     *
+     * @param url is the URL that the app changed
+     * @param values is the record of the substituted values
+     * @return the URL with the placeholders
+     */
+    private static func restoringQuery(of url: URL, values: [[String: String]]) -> URL {
+        let text = url.absoluteString
+        var restored = ""
+        var copied = text.startIndex
+        for occurrence in queryOccurrences(in: text) {
+            let digest = queryValueDigest(String(text[occurrence.value]))
+            guard let entry = values.first(where: { $0["name"] == occurrence.name && $0["installed"] == digest }),
+                  let written = entry["app"] else {
+                continue
+            }
+            restored += text[copied..<occurrence.value.lowerBound] + written
+            copied = occurrence.value.upperBound
+        }
+        return URL(string: restored + text[copied...]) ?? url
     }
 
     /**
@@ -969,8 +1009,9 @@ public class ApproovService {
     /**
      * Strips what the package added to a request it protected. A header still holding the value the package
      * installed is restored to the app's own value, or removed if the app had none, while a header the app
-     * changed since is kept. A substituted query is restored to the app's placeholder only if the URL is
-     * still the one the protection was applied to; any other URL is left exactly as it is.
+     * changed since is kept. In the same way, each substituted query value that is still in the URL is
+     * restored to the app's placeholder, also if the app changed other parts of the URL. The URL of a
+     * redirect target has no such record, so a URL that a server wrote is left exactly as it is.
      *
      * @param request is the request, which may be a later attempt of a protected request
      * @return the request without the package's protection
@@ -987,9 +1028,12 @@ public class ApproovService {
             }
             stripped.setValue(entry["app"] as? String, forHTTPHeaderField: name)
         }
-        if let protectedURL = record["protectedURL"] as? String, stripped.url?.absoluteString == protectedURL,
-           let originalURL = (record["originalURL"] as? String).flatMap({ URL(string: $0) }) {
-            stripped.url = originalURL
+        if let url = stripped.url, let protectedURL = record["protectedURL"] as? String {
+            if url.absoluteString == protectedURL, let originalURL = (record["originalURL"] as? String).flatMap({ URL(string: $0) }) {
+                stripped.url = originalURL
+            } else {
+                stripped.url = restoringQuery(of: url, values: record["query"] as? [[String: String]] ?? [])
+            }
         }
         return settingProtection(nil, on: stripped)
     }

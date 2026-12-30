@@ -264,6 +264,35 @@ final class Redirect370Tests: XCTestCase {
                        "a URL the server sent was rewritten")
     }
 
+    func testASubstitutedQueryIsRestoredInAURLThatTheAppChanged() throws {
+        ApproovService.addSubstitutionQueryParam(key: "k")
+        ApproovService.addSubstitutionQueryParam(key: "j")
+        _ = try ApproovService.fetchSecureString(key: "two-key", newDef: "a%2Fb")
+        let request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a?x=1&k=own%2Dkey&j=two-key&k=last")))
+        let protected = processed(request, sessionConfig: nil).request
+        XCTAssertEqual(protected.url?.absoluteString, base + "/a?x=1&k=secret-value&j=a%2Fb&k=last")
+        // each URL that the app sets, and the one that the package starts from
+        let changes = [
+            (base + "/a?x=1&k=secret-value&j=a%2Fb&k=last&retry=1", base + "/a?x=1&k=own%2Dkey&j=two-key&k=last&retry=1"),
+            ("http://other.example.com/b?k=secret-value", "http://other.example.com/b?k=own%2Dkey"),
+            (base + "/a?k=new&k=secret-value#k=secret-value", base + "/a?k=new&k=own%2Dkey#k=secret-value"),
+            (base + "/a?j=a/b&x=secret-value", base + "/a?j=two-key&x=secret-value"),
+            (base + "/a?k=third-key", base + "/a?k=third-key"),
+            (base + "/a", base + "/a"),
+        ]
+        for (changed, expected) in changes {
+            var again = protected
+            again.url = try XCTUnwrap(URL(string: changed))
+            XCTAssertEqual(ApproovService.stripProtection(again).url?.absoluteString, expected)
+        }
+        MockSDKAttesterProxyController.clearCallLog()
+        var retry = protected
+        retry.url = try XCTUnwrap(URL(string: changes[0].0))
+        XCTAssertEqual(try ApproovService.signRequest(retry).url?.absoluteString, changes[0].0)
+        XCTAssertEqual(Set(MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchSecureStringAndWait:") }),
+                       ["fetchSecureStringAndWait:own-key", "fetchSecureStringAndWait:two-key"])
+    }
+
     // a request that the package protected, with a placeholder and a header of the app
     private func protectedRequest() throws -> URLRequest {
         var request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a")))

@@ -66,6 +66,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - When the pins change, later tasks of an `ApproovURLSession` use new connections. This is also the case when protection is turned on after bypass mode, or when your app removes an exclusion. Tasks in progress complete.
 - A missing account signature gives a debug log line only, if the token has no `mskid` claim.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
+- When your app sends a protected request again with a changed URL, the package first puts each placeholder back into the query.
 - A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
 
 ### Added

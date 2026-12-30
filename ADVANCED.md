@@ -207,6 +207,8 @@ A secure string key has 1 to 64 characters, all from `A-Z`, `a-z`, `0-9`, `.`, `
 
 The package substitutes a secure string only for a request with the status `SUCCESS` or `UNPROTECTED_URL`, over `https`. Only a secure string fetch that returns `SUCCESS` changes a placeholder. With any other status, the placeholder stays as your app wrote it and the request goes ahead. To get the reason, your app calls `fetchSecureString`. Header names are matched without regard to case. A header cannot be both a binding header and a substitution header. Do not give a substitution header the name of the token header, the status header or the trace header. The secure string then replaces the value that the package set.
 
+If your app sends a protected request again, the package first puts its placeholders back, also if your app changed the URL. It then looks them up again.
+
 On a redirect, the package substitutes query parameters only if the URL is equal to the URL that your app wrote. It never looks up a value in any other URL, because the server wrote it.
 
 The package puts a secure string into a query exactly as the Approov cloud gives it. A `+` in a query value can reach your backend as a space. A secure string that a header or a query cannot carry is not substituted. A header carries only tab and printable ASCII. Your app can get such a value with `fetchSecureString` and send it in a form that your backend accepts.
