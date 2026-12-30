@@ -1163,7 +1163,8 @@ public class ApproovService {
 
     /**
      * Processes a request: adds the token and the other headers of the package, substitutes the secure
-     * strings and signs the result. A request that the package does not process comes back as it is.
+     * strings and signs the result. A request that the package does not process comes back as the app
+     * wrote it, without what the package added to it before.
      *
      * @param request is the request to send
      * @param sessionConfig is any URLSessionConfiguration whose httpAdditionalHeaders are consulted for token binding and header substitution lookups (these headers are not merged into the returned request)
@@ -1186,11 +1187,11 @@ public class ApproovService {
         let writtenURL = written.url ?? url
         if !isApproovEnabled() {
             log(.debug, "ApproovService: Approov unavailable, forwarding: \(writtenURL.host ?? "")")
-            return request
+            return written
         }
         if isExcluded(writtenURL) {
             log(.debug, "ApproovService: excluded, forwarding: \(writtenURL.host ?? "")")
-            return request
+            return written
         }
         return try protect(written, url: writtenURL, sessionConfig: sessionConfig, substitutesQuery: substitutesQuery,
                            digestsBody: digestsBody, isCancelled: isCancelled)

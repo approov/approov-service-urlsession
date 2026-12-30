@@ -215,7 +215,7 @@ When your backend does not receive the secret, a log line that contains `not sub
 
 ## Excluding URLs
 
-A request whose URL contains a match for an exclusion regular expression is sent untouched. The package fetches no token, adds no header, substitutes no secure string and adds no signature. The expression is not anchored, and the package compares it with the full URL, query included. The URL of a redirect target comes from the server, so its query can also match. Start each expression with `^`, the scheme and the host, as in the example below, so that it matches only the URLs that you mean.
+A request whose URL contains a match for an exclusion regular expression is sent untouched. The package fetches no token, adds no header, substitutes no secure string and adds no signature. If your app sends a request again that the package protected before, the package first removes what it added. The expression is not anchored, and the package compares it with the full URL, query included. The URL of a redirect target comes from the server, so its query can also match. Start each expression with `^`, the scheme and the host, as in the example below, so that it matches only the URLs that you mean.
 
 ```swift
 ApproovService.addExclusionURLRegex(urlRegex: "^https://api\\.example\\.com/health")

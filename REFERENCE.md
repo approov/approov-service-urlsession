@@ -326,7 +326,7 @@ static func signRequest(_ request: URLRequest, sessionConfig: URLSessionConfigur
 
 * `sessionConfig` is the configuration of the session that sends the request. The package reads its `httpAdditionalHeaders` for token binding and secure strings, and does not add them to the request.
 * It throws the error that the request would fail with in an `ApproovURLSession`. That is an `ApproovError` if your request decider stops it, or a `URLError` for a value that a header cannot carry.
-* It returns the request unchanged for an excluded URL, before `initialize` and in bypass mode.
+* For an excluded URL, before `initialize` and in bypass mode, it returns the request as your app wrote it. If the package protected the request before, it first removes what it added.
 * The package cannot check the connection of that request or protect a redirect of it. Only an `ApproovURLSession` does that.
 * The signatures expire after 15 seconds, so call it immediately before you send the request.
 * It may need network access, so do not call it from the main thread.

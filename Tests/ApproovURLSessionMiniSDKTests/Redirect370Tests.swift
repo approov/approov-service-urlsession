@@ -251,16 +251,68 @@ final class Redirect370Tests: XCTestCase {
         XCTAssertNil(stripped.value(forHTTPHeaderField: "Signature"))
     }
 
-    func testASubstitutedQueryIsRestoredOnlyOnTheSameURL() throws {
+    func testASubstitutedQueryIsRestored() throws {
         ApproovService.addSubstitutionQueryParam(key: "k")
         let request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a?k=own-key")))
         let protected = processed(request, sessionConfig: nil).request
         XCTAssertEqual(protected.url?.absoluteString, base + "/a?k=secret-value")
         XCTAssertEqual(ApproovService.stripProtection(protected).url?.absoluteString, base + "/a?k=own-key")
-        var moved = protected
-        moved.url = URL(string: base + "/b?k=secret-value")
-        XCTAssertEqual(ApproovService.stripProtection(moved).url?.absoluteString, base + "/b?k=secret-value",
+        var target = protected
+        target.url = URL(string: base + "/b?k=secret-value")
+        let built = ApproovService.redirectRequest(target, record: ApproovService.protectionRecord(of: protected), sessionConfig: nil)
+        XCTAssertEqual(ApproovService.stripProtection(built).url?.absoluteString, base + "/b?k=secret-value",
                        "a URL the server sent was rewritten")
+    }
+
+    // a request that the package protected, with a placeholder and a header of the app
+    private func protectedRequest() throws -> URLRequest {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a")))
+        request.setValue("own-key", forHTTPHeaderField: "Api-Key")
+        request.setValue("app-value", forHTTPHeaderField: "X-App")
+        let protected = try ApproovService.signRequest(request)
+        XCTAssertEqual(protected.value(forHTTPHeaderField: "Api-Key"), "secret-value")
+        XCTAssertNotNil(protected.value(forHTTPHeaderField: "Approov-Token"))
+        return protected
+    }
+
+    func testAProtectedRequestSentAgainToAnExcludedURLIsAsTheAppWroteIt() throws {
+        let excluded = "https://excluded.redirect.test/a"
+        ApproovService.addExclusionURLRegex(urlRegex: "^https://excluded\\.redirect\\.test/")
+        let written = ["Api-Key": "own-key", "X-App": "app-value"]
+        for url in [excluded, base + "/a"] {
+            var again = try protectedRequest()
+            again.url = URL(string: url)
+            if url != excluded { ApproovService.addExclusionURLRegex(urlRegex: "^" + NSRegularExpression.escapedPattern(for: base)) }
+            XCTAssertEqual(try ApproovService.signRequest(again).allHTTPHeaderFields, written, url)
+        }
+        ApproovService.removeExclusionURLRegex(urlRegex: "^" + NSRegularExpression.escapedPattern(for: base))
+
+        // the same through a session
+        var again = try protectedRequest()
+        again.url = URL(string: excluded)
+        RedirectServer.locations = []
+        RedirectServer.received = []
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RedirectServer.self]
+        let session = ApproovURLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let done = expectation(description: "request")
+        session.dataTask(with: again) { _, _, error in XCTAssertNil(error); done.fulfill() }.resume()
+        wait(for: [done], timeout: 20)
+        let received = try XCTUnwrap(RedirectServer.received.first?.request)
+        XCTAssertEqual(received.value(forHTTPHeaderField: "Api-Key"), "own-key")
+        XCTAssertEqual(received.value(forHTTPHeaderField: "X-App"), "app-value")
+        for header in ["Approov-Token", "Approov-Status", "Approov-TraceID", "Signature", "Signature-Input"] {
+            XCTAssertNil(received.value(forHTTPHeaderField: header), header)
+        }
+    }
+
+    func testAProtectedRequestSentAgainWithoutProtectionIsAsTheAppWroteIt() throws {
+        let protected = try protectedRequest()
+        MockSDKAttesterProxyController.resetSdkForTesting()
+        ApproovService.resetForTesting()
+        try ApproovService.initialize(config: "", comment: nil)
+        XCTAssertEqual(try ApproovService.signRequest(protected).allHTTPHeaderFields, ["Api-Key": "own-key", "X-App": "app-value"])
     }
 
     // the app's own delegate, which sees each redirect and follows it, adding a header of its own
