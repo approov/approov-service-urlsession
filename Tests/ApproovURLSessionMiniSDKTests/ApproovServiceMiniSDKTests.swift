@@ -412,7 +412,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             {
               "operation": "fetchApproovToken",
               "response": {
-                "status": "REJECTED"
+                "status": "INTERNAL_ERROR"
               }
             }
             """
@@ -424,7 +424,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             guard case let ApproovError.fetchStatusError(message, _) = error else {
                 return XCTFail("Expected fetchStatusError, got \(error)")
             }
-            XCTAssertTrue(message.contains("REJECTED"), "Unexpected message: \(message)")
+            XCTAssertTrue(message.contains("INTERNAL_ERROR"), "Unexpected message: \(message)")
         }
     }
 
@@ -720,11 +720,14 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     /// Pinning still applies to the upgrade, through the session delegate. Verified non-vacuous:
-    /// remove the forced pin failure and this test fails, because the upgrade then completes, as in the
-    /// positive path above, rather than being cancelled.
+    /// remove the wrong pin and this test fails, because the upgrade then completes, as in the positive
+    /// path above, rather than being cancelled. The pin is in the scenario because a WebSocket task makes
+    /// no token fetch, so the pins that the package read at initialize decide.
     func testWebSocketUpgradeIsPinned() throws {
-        try reinitializeServiceWithTargetHost()
-        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        let host = try XCTUnwrap(URL(string: targetURLString)?.host)
+        let wrongPin = Data(repeating: 0, count: 32).base64EncodedString()
+        try reinitializeServiceWithTargetHost(scenarioBody: "\"pins\": {\"public-key-sha256\": {\"\(host)\": [\"\(wrongPin)\"]}}")
+        XCTAssertEqual(ApproovPins.current()?[host], [wrongPin], "the package did not read the wrong pin")
         let recorder = CompletionRecordingDelegate()
         let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
