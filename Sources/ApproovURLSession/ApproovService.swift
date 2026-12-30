@@ -1293,15 +1293,16 @@ public class ApproovService {
                                 isCancelled: () -> Bool) throws -> URLRequest {
         let hostname = hostnameFromURL(url: url)
 
-        // get all of the headers including those from the session configuration
+        // get all of the headers including those from the session configuration, by lower case name, so that
+        // a header of the request replaces one of the session whatever the case of their names
         var allHeaders: [String: String] = [:]
         for (key, value) in sessionConfig?.httpAdditionalHeaders ?? [:] {
             if let key = key as? String, let value = value as? String {
-                allHeaders[key] = value
+                allHeaders[key.lowercased()] = value
             }
         }
         for (key, value) in request.allHTTPHeaderFields ?? [:] {
-            allHeaders[key] = value
+            allHeaders[key.lowercased()] = value
         }
 
         // a request that is not https never gets anything, so its token is only fetched for an API domain
@@ -1447,12 +1448,9 @@ public class ApproovService {
         }
     }
 
-    // a header value from the request and session headers, matched without regard to case
+    // a header value from the request and session headers, whose names are in lower case
     private static func headerValue(_ header: String, in headers: [String: String]) -> String? {
-        if let value = headers[header] {
-            return value
-        }
-        return headers.first { $0.key.caseInsensitiveCompare(header) == .orderedSame }?.value
+        return headers[header.lowercased()]
     }
 
     /**

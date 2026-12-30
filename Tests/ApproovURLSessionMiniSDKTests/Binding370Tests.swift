@@ -113,6 +113,17 @@ final class Binding370Tests: XCTestCase {
         XCTAssertEqual(claims(token)?["pay"] as? String, pay("session-value"))
     }
 
+    func testTheBindingHeaderOfTheRequestCountsBeforeOneOfTheSessionInAnyCase() throws {
+        ApproovService.setBindingHeader(header: "X-Bind")
+        for (sessionName, requestName) in [("X-Bind", "x-bind"), ("x-bind", "X-Bind"), ("X-BIND", "x-bind")] {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpAdditionalHeaders = [sessionName: "session"]
+            let sent = try ApproovService.signRequest(try bound("request", header: requestName), sessionConfig: configuration)
+            let token = try XCTUnwrap(sent.value(forHTTPHeaderField: "Approov-Token"))
+            XCTAssertEqual(claims(token)?["pay"] as? String, pay("request"), sessionName)
+        }
+    }
+
     func testOnlyARequestWithTheBindingHeaderWaitsForTheBindingStep() throws {
         // the binding step is held, as a slow token fetch for a bound request would hold it
         ApproovService.bindingLock.lock()

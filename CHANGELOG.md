@@ -67,6 +67,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - A missing account signature gives a debug log line only, if the token has no `mskid` claim.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
 - When your app sends a protected request again with a changed URL, the package first puts each placeholder back into the query.
+- A header of the request counts before one of the session configuration, whatever the case of their names.
 - A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
 
 ### Added

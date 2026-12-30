@@ -151,4 +151,21 @@ final class SecureStrings400Tests: XCTestCase {
         XCTAssertEqual(warnings.count, 2, "\(warnings)")
         XCTAssertFalse(warnings.contains { $0.contains("a&k=b") || $0.contains("break") }, "a value was logged")
     }
+
+    func testAHeaderOfTheRequestCountsBeforeOneOfTheSessionInAnyCase() throws {
+        try define("other-key", "other-secret")
+        let names = ["Api-Key", "api-key", "API-KEY"]
+        for sessionName in names {
+            for requestName in names {
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpAdditionalHeaders = [sessionName: "own-key"]
+                var request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a")))
+                XCTAssertEqual(try ApproovService.signRequest(request, sessionConfig: configuration).value(forHTTPHeaderField: "Api-Key"),
+                               "secret-value", sessionName)
+                request.setValue("other-key", forHTTPHeaderField: requestName)
+                XCTAssertEqual(try ApproovService.signRequest(request, sessionConfig: configuration).value(forHTTPHeaderField: "Api-Key"),
+                               "other-secret", "\(sessionName) \(requestName)")
+            }
+        }
+    }
 }
