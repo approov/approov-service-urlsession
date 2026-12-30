@@ -267,7 +267,7 @@ If the request decider stops a redirect, your app gets that error, not the redir
 
 | What you use | What the server receives | What you can use instead |
 | :--- | :--- | :--- |
-| A background session, from `URLSessionConfiguration.background(withIdentifier:)` | Nothing from the package, and your app gets no error. The connection is still checked. Your app crashes if it uses a completion handler or a `WithApproov` method, because `URLSession` does not support completion handlers in a background session. | An `ApproovURLSession` with a `.default` or `.ephemeral` configuration |
+| A background session, from `URLSessionConfiguration.background(withIdentifier:)` | Nothing from the package, and your app gets no error. The connection is checked only while your app runs. Your app crashes if it uses a completion handler or a `WithApproov` method, because `URLSession` does not support completion handlers in a background session. | An `ApproovURLSession` with a `.default` or `.ephemeral` configuration |
 | An `async` method of `URLSession` itself on an `ApproovURLSession`, such as `data(for:)` or `bytes(for:)` | Nothing. `URLSession` does not support these methods on a subclass, and your app crashes. | The [WithApproov methods](REFERENCE.md#async-methods) |
 | A WebSocket task | The upgrade request as your app wrote it, with no token and no secure string. The connection is still checked. | [fetchToken](REFERENCE.md#fetchtoken), and send the token in a header of the upgrade request or in your first message |
 | A download from resume data | The token of the first download, which can be expired | A new download |
