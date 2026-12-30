@@ -131,7 +131,7 @@ The `async` methods and the Combine publisher have their own names. Use the `Wit
 let (data, response) = try await session.dataWithApproov(for: request)
 ```
 
-Do not call the `async` methods of `URLSession` itself, such as `data(for:)`, on an `ApproovURLSession`. `URLSession` does not support them on a subclass, and your app can crash. A background session gets no protection. See [what the package does not support](ADVANCED.md#what-the-package-does-not-support).
+Do not call the `async` methods of `URLSession` itself, such as `data(for:)`, on an `ApproovURLSession`. `URLSession` does not support them on a subclass, and your app crashes. A background session gets no protection. See [what the package does not support](ADVANCED.md#what-the-package-does-not-support).
 
 If a library owns its own `URLSession`, call [signRequest](REFERENCE.md#signrequest) to get a protected copy of a request.
 

@@ -341,7 +341,7 @@ When the pins change, or protection turns on, later tasks use new connections. Y
 
 ## Async methods
 
-A subclass cannot override the `async` methods of `URLSession`, such as `data(for:)`. If you call one of them on an `ApproovURLSession`, your app can crash. Use these instead:
+A subclass cannot override the `async` methods of `URLSession`, such as `data(for:)`. If you call one of them on an `ApproovURLSession`, your app crashes. Use these instead:
 
 ```swift
 func dataWithApproov(for request: URLRequest, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse)
