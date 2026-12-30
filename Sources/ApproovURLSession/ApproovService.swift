@@ -260,10 +260,10 @@ public class ApproovService {
                 // Must match the top CHANGELOG entry (in lock-step with Package.swift releaseTAG
                 // and the podspec s.version); bump all three in a PR before tagging a release.
                 Approov.setUserProperty("approov-service-urlsession/4.0.0")
-                // the connections that are open were not checked
-                ApproovPins.read()
-                ApproovPins.requireNewConnections()
             }
+            // the connections that are open can be ones that these pins do not accept
+            ApproovPins.read()
+            ApproovPins.requireNewConnections()
         }
     }
 

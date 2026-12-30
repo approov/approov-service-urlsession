@@ -321,8 +321,13 @@ final class Pins400Tests: XCTestCase {
         XCTAssertFalse(early.pinnedURLSession === beforeInitialize)
         let protected = session.pinnedURLSession
         XCTAssertFalse(protected === bypass)
+        setPins([testPin])
         try initialize()
-        XCTAssertTrue(session.pinnedURLSession === protected)
+        XCTAssertEqual(pinsInUse(), [testPin])
+        let second = session.pinnedURLSession
+        XCTAssertFalse(second === protected)
+        try initialize()
+        XCTAssertFalse(session.pinnedURLSession === second, "the pins are the same")
     }
 
     func testLaterTasksUseNewConnectionsWhenAnExclusionIsRemoved() throws {
