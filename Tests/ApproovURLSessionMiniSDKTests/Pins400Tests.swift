@@ -257,6 +257,44 @@ final class Pins400Tests: XCTestCase {
         }
     }
 
+    // MARK: the error of a cancelled task
+
+    func testATaskThatTheAppCancelsReportsTheCancellationAfterAnEarlierPinFailure() throws {
+        setPins([otherPin], host: "slow.example.test")
+        try initialize()
+        let recorder = Recorder()
+        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        XCTAssertFalse(try accepts(host: "slow.example.test"))
+        try startSlowTask(session).cancel()
+        let done = expectation(description: "handler")
+        var code: Int?
+        let task = session.dataTask(with: try XCTUnwrap(URL(string: "https://slow.example.test/handler"))) { _, _, error in
+            code = (error as NSError?)?.code
+            done.fulfill()
+        }
+        task.resume()
+        task.cancel()
+        wait(for: [done], timeout: 10)
+        XCTAssertEqual(code, NSURLErrorCancelled)
+        XCTAssertEqual(recorder.events.first, "error \(NSURLErrorCancelled)")
+    }
+
+    func testATaskWhoseConnectionIsRefusedReportsAnUntrustedCertificate() throws {
+        setPins([otherPin], host: "slow.example.test")
+        try initialize()
+        let recorder = Recorder()
+        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let task = try startSlowTask(session)
+        // URLSession cancels a task whose connection the package refuses
+        XCTAssertFalse(try accepts(host: "slow.example.test"))
+        task.cancel()
+        let limit = Date() + 10
+        while recorder.events.isEmpty && Date() < limit { usleep(5000) }
+        XCTAssertEqual(recorder.events.first, "error \(NSURLErrorServerCertificateUntrusted)")
+    }
+
     func testPinsReadEarlierAreNotUsedIfTheyCannotBeReadNow() throws {
         try initialize()
         XCTAssertFalse(try accepts())

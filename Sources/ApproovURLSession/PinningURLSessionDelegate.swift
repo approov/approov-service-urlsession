@@ -16,6 +16,7 @@
 
 import Foundation
 import CommonCrypto
+import ObjectiveC
 import os.log
 
 // Delegate class implementing all available URLSessionDelegate types and implementing Approov dynamic pinning
@@ -45,6 +46,36 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         return appSession ?? session
     }
     
+    // the tasks that the package could not process, whose error the app got from fail; guarded by unprocessedLock
+    private struct TaskKey: Hashable { let session: ObjectIdentifier; let identifier: Int }
+    private var unprocessed: Set<TaskKey> = []
+    private let unprocessedLock = NSLock()
+
+    /**
+     * Gives the delegate of the app the error of a task that the package cannot process, on the delegate queue.
+     * The task can hide the one that URLSession knows, so the completion that URLSession gives for that one is
+     * recognized by its identifier, and does not reach the delegate.
+     *
+     * @param task is the task that the app has
+     * @param session is the underlying session that made it
+     * @param error is the error for the app
+     */
+    func fail(_ task: URLSessionTask, in session: URLSession, with error: Error) {
+        unprocessedLock.lock()
+        unprocessed.insert(TaskKey(session: ObjectIdentifier(session), identifier: task.taskIdentifier))
+        unprocessedLock.unlock()
+        session.delegateQueue.addOperation {
+            (self.optionalURLDelegate as? URLSessionTaskDelegate)?.urlSession?(self.visible(session), task: task, didCompleteWithError: error)
+        }
+    }
+
+    // tells if fail gave the error of a task, and forgets the task
+    private func takeUnprocessed(_ task: URLSessionTask, in session: URLSession) -> Bool {
+        unprocessedLock.lock()
+        defer { unprocessedLock.unlock() }
+        return unprocessed.remove(TaskKey(session: ObjectIdentifier(session), identifier: task.taskIdentifier)) != nil
+    }
+
     // constants to provide the SPKI headers for the public key hashes
     struct Constants {
         static let rsa2048SPKIHeader:[UInt8] = [
@@ -180,14 +211,13 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         do {
             if let serverTrust = try shouldAcceptAuthenticationChallenge(challenge: challenge) {
                 // the pinning check succeeded
-                PinningURLSessionDelegate.recordVerdict(host: challenge.protectionSpace.host, refused: false)
                 completionHandler(.useCredential, URLCredential.init(trust: serverTrust))
                 return
             }
         } catch {
             ApproovService.log(.error, "ApproovService: urlSession error \(error.localizedDescription)")
         }
-        PinningURLSessionDelegate.recordVerdict(host: challenge.protectionSpace.host, refused: true)
+        PinningURLSessionDelegate.recordRefusal(host: challenge.protectionSpace.host)
         completionHandler(.cancelAuthenticationChallenge, nil)
     }
     
@@ -242,14 +272,13 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         do {
             if let serverTrust = try shouldAcceptAuthenticationChallenge(challenge: challenge) {
                 // the pinning check succeeded
-                PinningURLSessionDelegate.recordVerdict(host: challenge.protectionSpace.host, refused: false)
                 completionHandler(.useCredential, URLCredential.init(trust: serverTrust))
                 return
             }
         } catch {
             ApproovService.log(.error, "ApproovService: urlSession error \(error.localizedDescription)")
         }
-        PinningURLSessionDelegate.recordVerdict(host: challenge.protectionSpace.host, refused: true)
+        PinningURLSessionDelegate.recordRefusal(host: challenge.protectionSpace.host)
         completionHandler(.cancelAuthenticationChallenge, nil)
     }
     
@@ -258,8 +287,12 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/1411610-urlsession
      */
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // the app already got the error of a task that the package could not process
+        if takeUnprocessed(task, in: session) {
+            return
+        }
         // a task the package failed reports the error it was failed with, not its cancellation
-        let delivered = ApproovSessionTaskObserver.takeFailure(for: task) ?? PinningURLSessionDelegate.pinningError(replacing: error)
+        let delivered = ApproovSessionTaskObserver.takeFailure(for: task) ?? PinningURLSessionDelegate.pinningError(replacing: error, of: task)
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
             delegate.urlSession?(visible(session), task: task, didCompleteWithError: delivered)
         }
@@ -363,6 +396,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/1643148-urlsession
      */
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        PinningURLSessionDelegate.noteMetrics(metrics, of: task)
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
             delegate.urlSession?(visible(session), task: task, didFinishCollecting: metrics)
         }
@@ -692,29 +726,53 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         }
     }
 
-    // the verdicts of the pin check by normalised host, and the hosts warned of OS trust for the current
-    // pin set, guarded by verdictLock
+    // the number of connections that the pin check refused, the number at the last refusal for each normalised
+    // host, and the hosts warned of OS trust for the current pin set, guarded by verdictLock
     private static let verdictLock = NSLock()
-    private static var refusedHosts: Set<String> = []
+    private static var refusalCount = 0
+    private static var refusals: [String: Int] = [:]
     private static var osTrustWarnings: Set<String> = []
     private static var osTrustPins: [String: [String]] = [:]
 
+    // keys for what is noted on a task: the number of refusals when it started, and that its last request was sent
+    private static var startKey: UInt8 = 0
+    private static var sentKey: UInt8 = 0
+
     /**
-     * Records whether the last connection the pin check decided for a host was refused, so that the
-     * cancellation of a task to that host can be reported as an untrusted certificate.
+     * Records that the pin check refused a connection, so that the cancellation of a task that waited for it
+     * can be reported as an untrusted certificate.
      *
      * @param host is the host of the connection
-     * @param refused is true if the connection was refused
      */
-    static func recordVerdict(host: String, refused: Bool) {
-        let normalised = ApproovService.normalisedHost(host)
+    static func recordRefusal(host: String) {
         verdictLock.lock()
         defer { verdictLock.unlock() }
-        if refused {
-            refusedHosts.insert(normalised)
-        } else {
-            refusedHosts.remove(normalised)
-        }
+        refusalCount += 1
+        refusals[ApproovService.normalisedHost(host)] = refusalCount
+    }
+
+    /**
+     * Notes that a task starts, because only a connection that is refused later can be its own.
+     *
+     * @param task is the task
+     */
+    static func noteStart(of task: URLSessionTask) {
+        verdictLock.lock()
+        let count = refusalCount
+        verdictLock.unlock()
+        objc_setAssociatedObject(task, &startKey, count, .OBJC_ASSOCIATION_RETAIN)
+    }
+
+    /**
+     * Notes if the last request of a task was sent, because then its connection was accepted. URLSession gives
+     * the metrics before the completion of the task.
+     *
+     * @param metrics are the metrics of the task
+     * @param task is the task
+     */
+    static func noteMetrics(_ metrics: URLSessionTaskMetrics, of task: URLSessionTask) {
+        let isSent = metrics.transactionMetrics.last?.requestStartDate != nil
+        objc_setAssociatedObject(task, &sentKey, isSent, .OBJC_ASSOCIATION_RETAIN)
     }
 
     // logs once per host and pin set that a listed host with no pins and no Managed Trust Roots relies on
@@ -735,12 +793,15 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     /**
      * Restates the cancellation of a task whose connection the pin check refused as
      * NSURLErrorServerCertificateUntrusted, so the app does not read it as its own cancellation. The
-     * cancellation is kept as the underlying error, and any other error passes through unchanged.
+     * cancellation is kept as the underlying error, and any other error passes through unchanged. URLSession
+     * gives the same error if the app cancels the task. So the refusal must come after the start of the task,
+     * and the task must not have sent its last request.
      *
      * @param error is the error the task completed with
+     * @param task is the task
      * @return the error to report to the app
      */
-    static func pinningError(replacing error: Error?) -> Error? {
+    static func pinningError(replacing error: Error?, of task: URLSessionTask?) -> Error? {
         guard let cancelled = error as NSError?, cancelled.domain == NSURLErrorDomain,
               cancelled.code == NSURLErrorCancelled else {
             return error
@@ -750,10 +811,15 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         guard let host = failingURL?.host else {
             return error
         }
+        // a task that never started has no connection
+        guard let task, let start = objc_getAssociatedObject(task, &startKey) as? Int,
+              objc_getAssociatedObject(task, &sentKey) as? Bool != true else {
+            return error
+        }
         verdictLock.lock()
-        let refused = refusedHosts.contains(ApproovService.normalisedHost(host))
+        let refusal = refusals[ApproovService.normalisedHost(host)] ?? 0
         verdictLock.unlock()
-        guard refused else {
+        guard refusal > start else {
             return error
         }
         var info: [String: Any] = [NSLocalizedDescriptionKey: "Approov pinning: certificate not trusted for \(host)",
@@ -768,7 +834,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     // forgets the verdicts and warnings, for tests
     static func resetForTesting() {
         verdictLock.lock()
-        refusedHosts.removeAll()
+        refusals.removeAll()
         osTrustWarnings.removeAll()
         osTrustPins = [:]
         verdictLock.unlock()

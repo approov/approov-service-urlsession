@@ -150,8 +150,12 @@ public class ApproovURLSession: URLSession {
     /// Registers all task-specific Approov state as one record. The observer
     /// keys this by task object identity because taskIdentifier is only unique
     /// within a single URLSession.
-    private func observe(
+    ///
+    /// @param task is the task
+    /// @param session is the underlying session that made the task
+    func observe(
         _ task: URLSessionTask,
+        in session: URLSession,
         completionHandler: ApproovTaskCompletionHandling? = nil,
         guardOnly: Bool = false
     ) {
@@ -160,7 +164,14 @@ public class ApproovURLSession: URLSession {
             sessionConfig: urlSessionConfiguration,
             completionHandler: completionHandler,
             guardOnly: guardOnly
-        )
+        ) { [pinningURLSessionDelegate] error in
+            // the package cannot process the task, so the app gets the error on the delegate queue
+            if let completionHandler {
+                session.delegateQueue.addOperation { completionHandler.complete(with: error) }
+            } else {
+                pinningURLSessionDelegate.fail(task, in: session, with: error)
+            }
+        }
     }
     
     // MARK: URLSession dataTask
@@ -176,8 +187,9 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1410592-datatask
      */
     public override func dataTask(with request: URLRequest) -> URLSessionDataTask {
-        let task = self.pinnedURLSession.dataTask(with: request)
-        observe(task)
+        let session = pinnedURLSession
+        let task = session.dataTask(with: request)
+        observe(task, in: session)
         return task
     }
     
@@ -195,10 +207,11 @@ public class ApproovURLSession: URLSession {
      */
     public override func dataTask(with request: URLRequest, completionHandler: @escaping (Data?, URLResponse?, Error?) -> Void) -> URLSessionDataTask {
         let completionGate = ApproovTaskCompletionGate<Data>(handler: completionHandler)
-        let task = self.pinnedURLSession.dataTask(with: request) { data, response, error in
+        let session = pinnedURLSession
+        let task = session.dataTask(with: request) { data, response, error in
             completionGate.complete(value: data, response: response, error: error)
         }
-        observe(task, completionHandler: completionGate)
+        observe(task, in: session, completionHandler: completionGate)
         return task
     }
     
@@ -218,8 +231,9 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411481-downloadtask
      */
     public override func downloadTask(with request: URLRequest) -> URLSessionDownloadTask {
-        let task = self.pinnedURLSession.downloadTask(with: request)
-        observe(task)
+        let session = pinnedURLSession
+        let task = session.downloadTask(with: request)
+        observe(task, in: session)
         return task
     }
     
@@ -239,10 +253,11 @@ public class ApproovURLSession: URLSession {
      */
     public override func downloadTask(with request: URLRequest, completionHandler: @escaping (URL?, URLResponse?, Error?) -> Void) -> URLSessionDownloadTask {
         let completionGate = ApproovTaskCompletionGate<URL>(handler: completionHandler)
-        let task = self.pinnedURLSession.downloadTask(with: request) { url, response, error in
+        let session = pinnedURLSession
+        let task = session.downloadTask(with: request) { url, response, error in
             completionGate.complete(value: url, response: response, error: error)
         }
-        observe(task, completionHandler: completionGate)
+        observe(task, in: session, completionHandler: completionGate)
         return task
     }
     
@@ -259,7 +274,10 @@ public class ApproovURLSession: URLSession {
      */
     @available(*, deprecated, message: "Not supported by Approov. A resumed download replays a request whose Approov token was embedded in the resume data and has since expired, so no valid token can be presented and none is added. Start a fresh downloadTask instead.")
     public override func downloadTask(withResumeData: Data) -> URLSessionDownloadTask {
-        return self.pinnedURLSession.downloadTask(withResumeData: withResumeData)
+        let task = self.pinnedURLSession.downloadTask(withResumeData: withResumeData)
+        // this task has no registration, so its start is noted here
+        PinningURLSessionDelegate.noteStart(of: task)
+        return task
     }
     
     /**
@@ -275,7 +293,10 @@ public class ApproovURLSession: URLSession {
      */
     @available(*, deprecated, message: "Not supported by Approov. A resumed download replays a request whose Approov token was embedded in the resume data and has since expired, so no valid token can be presented and none is added. Start a fresh downloadTask instead.")
     public override func downloadTask(withResumeData: Data, completionHandler: @escaping (URL?, URLResponse?, Error?) -> Void) -> URLSessionDownloadTask {
-        return self.pinnedURLSession.downloadTask(withResumeData: withResumeData, completionHandler: completionHandler)
+        let task = self.pinnedURLSession.downloadTask(withResumeData: withResumeData, completionHandler: completionHandler)
+        // this task has no registration, so its start is noted here
+        PinningURLSessionDelegate.noteStart(of: task)
+        return task
     }
     
     // MARK: Upload Tasks
@@ -284,8 +305,9 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1409763-uploadtask
      */
     public override func uploadTask(with request: URLRequest, from: Data) -> URLSessionUploadTask {
-        let task = pinnedURLSession.uploadTask(with: request, from: from)
-        observe(task)
+        let session = pinnedURLSession
+        let task = session.uploadTask(with: request, from: from)
+        observe(task, in: session)
         return task
     }
     
@@ -296,10 +318,11 @@ public class ApproovURLSession: URLSession {
      */
     public override func uploadTask(with request: URLRequest, from: Data?, completionHandler: @escaping (Data?, URLResponse?, Error?) -> Void) -> URLSessionUploadTask {
         let completionGate = ApproovTaskCompletionGate<Data>(handler: completionHandler)
-        let task = self.pinnedURLSession.uploadTask(with: request, from: from) { data, response, error in
+        let session = pinnedURLSession
+        let task = session.uploadTask(with: request, from: from) { data, response, error in
             completionGate.complete(value: data, response: response, error: error)
         }
-        observe(task, completionHandler: completionGate)
+        observe(task, in: session, completionHandler: completionGate)
         return task
     }
     
@@ -308,8 +331,9 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411550-uploadtask
      */
     public override func uploadTask(with request: URLRequest, fromFile: URL) -> URLSessionUploadTask {
-        let task = self.pinnedURLSession.uploadTask(with: request, fromFile: fromFile)
-        observe(task)
+        let session = pinnedURLSession
+        let task = session.uploadTask(with: request, fromFile: fromFile)
+        observe(task, in: session)
         return task
     }
     
@@ -320,10 +344,11 @@ public class ApproovURLSession: URLSession {
      */
     public override func uploadTask(with request: URLRequest, fromFile: URL, completionHandler: @escaping (Data?, URLResponse?, Error?) -> Void) -> URLSessionUploadTask {
         let completionGate = ApproovTaskCompletionGate<Data>(handler: completionHandler)
-        let task = self.pinnedURLSession.uploadTask(with: request, fromFile: fromFile) { data, response, error in
+        let session = pinnedURLSession
+        let task = session.uploadTask(with: request, fromFile: fromFile) { data, response, error in
             completionGate.complete(value: data, response: response, error: error)
         }
-        observe(task, completionHandler: completionGate)
+        observe(task, in: session, completionHandler: completionGate)
         return task
     }
     
@@ -332,8 +357,9 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1410934-uploadtask
      */
     public override func uploadTask(withStreamedRequest: URLRequest) -> URLSessionUploadTask {
-        let task = self.pinnedURLSession.uploadTask(withStreamedRequest: withStreamedRequest)
-        observe(task)
+        let session = pinnedURLSession
+        let task = session.uploadTask(withStreamedRequest: withStreamedRequest)
+        observe(task, in: session)
         return task
     }
     
@@ -458,8 +484,9 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/3235750-websockettask
      */
     public override func webSocketTask(with: URLRequest) -> URLSessionWebSocketTask {
-        let task = self.pinnedURLSession.webSocketTask(with: with)
-        observe(task, guardOnly: true)
+        let session = pinnedURLSession
+        let task = session.webSocketTask(with: with)
+        observe(task, in: session, guardOnly: true)
         return task
     }
     
@@ -468,8 +495,9 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/3181172-websockettask
      */
     public override func webSocketTask(with: URL, protocols: [String]) -> URLSessionWebSocketTask {
-        let task = self.pinnedURLSession.webSocketTask(with: with, protocols: protocols)
-        observe(task, guardOnly: true)
+        let session = pinnedURLSession
+        let task = session.webSocketTask(with: with, protocols: protocols)
+        observe(task, in: session, guardOnly: true)
         return task
     }
     
@@ -494,14 +522,15 @@ public class ApproovURLSession: URLSession {
                     continuation.resume(throwing: URLError(.badServerResponse))
                 }
             }
-            let task = makeTask(self.pinnedURLSession) { value, response, error in
+            let session = self.pinnedURLSession
+            let task = makeTask(session) { value, response, error in
                 completionGate.complete(value: value, response: response, error: error)
             }
             // the task delegate must be set before the task is first resumed
             if let delegate = delegate {
                 task.delegate = PinningTaskDelegate(wrapping: delegate, session: self)
             }
-            observe(task, completionHandler: completionGate)
+            observe(task, in: session, completionHandler: completionGate)
             task.resume()
         }
     }

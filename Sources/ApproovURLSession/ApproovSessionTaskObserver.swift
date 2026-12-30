@@ -27,6 +27,8 @@ protocol ApproovTaskCompletionHandling: AnyObject {
     /// result, such as the cancellation that stops it. The handler then runs on the session's delegate
     /// queue, as it does for any other result.
     func fail(with error: Error)
+    /// Sets the task that the handler belongs to.
+    func setTask(_ task: URLSessionTask)
 }
 
 /// Ensures that a URLSession completion handler is invoked at most once. A request the
@@ -38,6 +40,8 @@ final class ApproovTaskCompletionGate<Value>: ApproovTaskCompletionHandling, @un
     private let lock = NSLock()
     private var handler: Handler?
     private var failure: Error?
+    // URLSession keeps the task until its handler has run
+    private weak var task: URLSessionTask?
 
     init(handler: @escaping Handler) {
         self.handler = handler
@@ -48,11 +52,12 @@ final class ApproovTaskCompletionGate<Value>: ApproovTaskCompletionHandling, @un
         let handler = self.handler
         self.handler = nil
         let failure = self.failure
+        let task = self.task
         lock.unlock()
         if let failure {
             handler?(nil, nil, failure)
         } else {
-            handler?(value, response, PinningURLSessionDelegate.pinningError(replacing: error))
+            handler?(value, response, PinningURLSessionDelegate.pinningError(replacing: error, of: task))
         }
     }
 
@@ -63,6 +68,12 @@ final class ApproovTaskCompletionGate<Value>: ApproovTaskCompletionHandling, @un
     func fail(with error: Error) {
         lock.lock()
         failure = error
+        lock.unlock()
+    }
+
+    func setTask(_ task: URLSessionTask) {
+        lock.lock()
+        self.task = task
         lock.unlock()
     }
 }
@@ -162,12 +173,14 @@ class ApproovSessionTaskObserver: NSObject {
     static var holdResumeHookForTesting: (() -> Void)?
 
     /// Atomically registers everything needed to process a task before observing
-    /// its initial transition from suspended to running.
+    /// its initial transition from suspended to running. A task that the package cannot observe is cancelled,
+    /// after onFailure gets the error to give to the app.
     func observe(
         task: URLSessionTask,
         sessionConfig: URLSessionConfiguration,
         completionHandler: ApproovTaskCompletionHandling? = nil,
-        guardOnly: Bool = false
+        guardOnly: Bool = false,
+        onFailure: (Error) -> Void
     ) {
         // An instance that wraps a URLSessionTask through a proxy does not report the task's state
         // changes; they are reported only on the wrapped task. An observation registered through
@@ -178,7 +191,7 @@ class ApproovSessionTaskObserver: NSObject {
             let message = "ApproovService: cannot protect a request through \(NSStringFromClass(object_getClass(task)!)): "
                 + "it does not expose the URLSessionTask it wraps, so the task is cancelled"
             ApproovService.log(.error, message)
-            completionHandler?.complete(with: ApproovError.permanentError(message: message))
+            onFailure(ApproovError.permanentError(message: message))
             task.cancel()
             return
         }
@@ -207,6 +220,7 @@ class ApproovSessionTaskObserver: NSObject {
         )
         registrationsLock.unlock()
         if let completionHandler {
+            completionHandler.setTask(observedTask)
             // kept for the task's lifetime, as the registration is taken off at the first resume
             objc_setAssociatedObject(observedTask, &ApproovSessionTaskObserver.completionKey, completionHandler,
                                      .OBJC_ASSOCIATION_RETAIN)
@@ -353,6 +367,7 @@ class ApproovSessionTaskObserver: NSObject {
         }
         registration.processing = true
         registrationsLock.unlock()
+        PinningURLSessionDelegate.noteStart(of: task)
 
         task.suspend()
 
