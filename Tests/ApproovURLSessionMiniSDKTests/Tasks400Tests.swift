@@ -227,6 +227,21 @@ final class Tasks400Tests: XCTestCase {
         }
     }
 
+    // MARK: the configuration of the session
+
+    func testALaterChangeOfTheConfigurationHasNoEffectOnTheSession() async throws {
+        ApproovService.setBindingHeader(header: "X-Bind")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RedirectServer.self] + (configuration.protocolClasses ?? [])
+        configuration.httpAdditionalHeaders = ["X-First": "1"]
+        let session = ApproovURLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        configuration.httpAdditionalHeaders = ["X-First": "1", "X-Bind": "late"]
+        _ = try await session.dataWithApproov(for: request())
+        XCTAssertFalse(MockSDKAttesterProxyController.callLog().contains("setDataHashInToken:late"))
+        XCTAssertNil(RedirectServer.received.first?.request.value(forHTTPHeaderField: "X-Bind"))
+    }
+
     // MARK: the request of the task
 
     private typealias Update = @convention(c) (AnyObject, Selector, AnyObject) -> Void

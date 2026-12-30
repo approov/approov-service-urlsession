@@ -107,7 +107,8 @@ public class ApproovURLSession: URLSession {
      *  https://developer.apple.com/documentation/foundation/urlsession/1411597-init
      */
     public init(configuration: URLSessionConfiguration, delegate: URLSessionDelegate?, delegateQueue: OperationQueue?) {
-        self.urlSessionConfiguration = configuration
+        // a copy, so that a later change of the app's object has no effect, as for URLSession
+        self.urlSessionConfiguration = configuration.copy() as? URLSessionConfiguration ?? configuration
         self.pinningURLSessionDelegate = PinningURLSessionDelegate(with: delegate)
         self.connectionGeneration = ApproovPins.connectionGeneration
         self.currentSession = URLSession(configuration: configuration, delegate: pinningURLSessionDelegate, delegateQueue: delegateQueue)
