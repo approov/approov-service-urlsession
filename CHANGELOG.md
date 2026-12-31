@@ -4,6 +4,100 @@ All notable changes to this package will be documented in this file.
 
 The format is based on Keep a Changelog and this project adheres to Semantic Versioning.
 
+## [4.0.0] - YYYY-MM-DD
+
+4.0.0 is a major release. Read the migration list below before you upgrade. Entries marked **Breaking** can need a change in your app or your backend.
+
+### Migration
+- The package no longer fails a request for a fetch status by default. To stop a request for each status that the 3.7.x default stopped, set this request decider:
+
+  ```swift
+  ApproovService.setRequestDecider { outcome in
+      switch outcome.tokenFetchStatus {
+      case .success, .unprotectedURL:
+          return .proceed
+      default:
+          return .fail
+      }
+  }
+  ```
+
+- `NO_APPROOV_SERVICE` always goes ahead, also if a mutator of your app stopped it. The package never calls the request decider for it, or for `BAD_URL` and a request that is not `https`, which always go ahead too.
+- `setServiceMutator`, `getServiceMutator` and `ApproovServiceMutator`, with `.CLOSE_FAILURE`, `.ALWAYS_PROCEED` and `.DEFAULT`, are removed. To stop a request, use `setRequestDecider`. To leave a request unprocessed, use `addExclusionURLRegex`. Without a request decider, the package decides as `.ALWAYS_PROCEED` did.
+- `ApproovDefaultMessageSigning`, `SignatureParametersFactory` and `SignatureParameters` are removed. Signing is on by default. `setMessageSigningEnabled(false)` turns it off.
+- `getMessageSignature`, `getAccountMessageSignature` and `getInstallMessageSignature` are removed. The package signs requests itself.
+- `setUseApproovStatusIfNoToken` and `getUseApproovStatusIfNoToken` are removed. Your backend reads the status from the `Approov-Status` header, not from the token header.
+- `precheck` is removed. Use `fetchToken` or `fetchSecureString`, which throw with the status.
+- `updateRequestWithApproov`, `ApproovUpdateResponse` and `ApproovFetchDecision` are removed. Use `signRequest`, which returns the request or throws.
+- `ApproovRequestMutations` is removed, with the mutator that used it.
+- `setApproovHeader`, `getApproovTokenHeader`, `setApproovTraceIDHeader` and `getApproovTraceIDHeader` are removed. Use `setTokenHeader`, `getTokenHeader`, `setTraceIDHeader` and `getTraceIDHeader`.
+- `dataTaskPublisherApproov` is removed. Use `dataTaskPublisherWithApproov`, which now returns only the publisher.
+- `ApproovSessionTaskObserver` is removed, with its `enableLogging`. For the log lines of each task, use `setLoggingLevel(.debug)`.
+- `ApproovError.initializationFailure` and `ApproovError.configurationError` are removed. `initialize` throws the error of the SDK. A configuration method logs an error and does not throw.
+- `setDevKey`, `setDataHashInToken` and `getDeviceID` now throw, so call them with `try`.
+- A `switch` over `ApproovError` needs the new case `fetchStatusError`, and `networkingError` has a second value, the status.
+- After the pins change, a new task can have the `taskIdentifier` of an earlier task of the same `ApproovURLSession`. If your app or a library uses `taskIdentifier` as a key, use `ApproovURLSession.taskID(for:)` or the task itself.
+- Code of your own that uses the Approov SDK status `.mitmDetected` uses `.untrustedNetwork`.
+
+### Changed
+- **Breaking:** The package uses the Approov iOS SDK 4.0.0. The minimum iOS version is now 15.0.
+- **Breaking:** The token fetch status `.mitmDetected` is now `.untrustedNetwork`, with the name `UNTRUSTED_NETWORK`.
+- **Breaking:** No token fetch status fails a request by default. After a failed token fetch, a request to one of your API domains goes out without a token header, and with the status and trace headers.
+- **Breaking:** The package never sends an empty token header. A token header that your app set stays when there is no token.
+- **Breaking:** Only the status `SUCCESS` changes a secure string placeholder. For any other status the value stays as your app wrote it. The package no longer writes a status name in its place.
+- **Breaking:** The package looks up a value as a secure string only if it has 1 to 64 characters from `A-Z a-z 0-9 . _ ~ -`. For a query parameter, this applies to the percent-decoded value.
+- **Breaking:** Only the first occurrence of a query parameter can be a placeholder. The package never looks up or changes the others.
+- **Breaking:** `ApproovError.networkingError` carries the token fetch status with its message. A status that is not a network status gives the new `ApproovError.fetchStatusError`.
+- **Breaking:** `fetchToken`, `fetchSecureString` and `fetchCustomJWT` throw for each status other than `SUCCESS`. `fetchSecureString` still returns `nil` for `UNKNOWN_KEY`.
+- **Breaking:** `setDevKey`, `setDataHashInToken` and `getDeviceID` throw if Approov protection is not enabled.
+- **Breaking:** A configuration method changes nothing and logs one error for a bad argument. Bad arguments are a header name or prefix that a request cannot carry, and one header for both token binding and substitution.
+- **Breaking:** `initialize` never resets the configuration that your app set. Your app can set it before or after `initialize`.
+- **Breaking:** `initialize` throws the error of the SDK unchanged, not `ApproovError.initializationFailure`.
+- **Breaking:** Message signing is on by default. Each request that carries the token of the package gets the `install` and the `account` signature. Both cover the same components, which now include the status header.
+- **Breaking:** Message signing never fails a request. The body of an upload task and a body stream get no `Content-Digest`.
+- **Breaking:** If no signature can be produced, the `Signature`, `Signature-Input` and `Content-Digest` headers of your app stay on the request.
+- **Breaking:** A connection uses OS trust when the SDK cannot give the pins, or when a pin is not the base64 form of a SHA-256 hash. The package logs an error that names the host.
+- **Breaking:** An excluded request is not checked against the pins. The package matches the exclusions against `https://host:port` for this, so an exclusion for only some paths does not remove the check.
+- **Breaking:** The delegate of an `ApproovURLSession` gets that session in its callbacks, not an internal `URLSession`.
+- **Breaking:** `dataTaskPublisherWithApproov(for:)` returns one `AnyPublisher<URLSession.DataTaskPublisher.Output, Error>`. It processes the request when a subscriber asks for data, and gives an error of the package to the subscriber.
+- If `URLSession` does not accept the protected request, the request goes out as your app wrote it, and the package logs an error that names the host.
+- **Breaking:** The package processes each redirect as a new request for its target, also if it changed nothing in the first request.
+- **Breaking:** The package never changes the URL of a redirect target. It substitutes query parameters only if the URL is equal to the URL that your app wrote.
+- The package reads the pins after every token fetch, and after a secure string or custom JWT fetch that reports a configuration change.
+- When the pins change, later tasks of an `ApproovURLSession` use new connections. This is also the case after each new initialization, or when your app removes an exclusion. Tasks in progress complete.
+- `ApproovURLSession.taskID(for:)` gives a task a `UUID` that no other task has.
+- A missing account signature gives a debug log line only, if the token has no `mskid` claim.
+- A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
+- When your app sends a protected request again with a changed URL, the package first puts each placeholder back into the query.
+- A header of the request counts before one of the session configuration, whatever the case of their names.
+- The package does not look for query parameters in the fragment of a URL.
+- A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
+- When your app cancels the Swift task that awaits a `WithApproov` method, the request is canceled, and the method throws the cancellation error of `URLSession`.
+- A task that your app cancels reports the cancellation, also if a connection to the same host failed the check before the task started.
+- A later change to the `URLSessionConfiguration` object of your app has no effect on a session that exists.
+- A task that the package cannot process gives `ApproovError.permanentError` on the delegate queue, to the completion handler or to your delegate.
+- When a server redirects a download from resume data, the package removes the token, trace, status and signature headers, `Content-Digest` and each substitution header. It adds no protection to the redirected request.
+- The log line for a secure string substitution includes the rejection reasons. The outcomes of `fetchSecureString` and `fetchCustomJWT` are logged at the debug level.
+
+### Added
+- `setRequestDecider(_:)` sets a function that decides, for each request, if it goes ahead. The function gets the host, the token fetch status, the ARC and the status of each secure string that the package looked up.
+- `setMessageSigningEnabled(_:)` turns message signing on or off, and `isMessageSigningEnabled()` returns the setting.
+- `ApproovError.tokenFetchStatus` returns the fetch status that caused the error, or `nil`.
+- `setInstallAttrsInToken(_:)` is a second name for `setInstallAttributes(_:)`.
+- `setStatusHeader(header:)` and `getStatusHeader()`. The `Approov-Status` header carries the name of the token fetch status, such as `NO_NETWORK`. `nil` turns it off.
+
+### Removed
+- **Breaking:** The names that the migration list gives as removed.
+
+## [3.7.2] - YYYY-MM-DD
+
+### Fixed
+- A task your app resumes again while the package fetches its token is held until its request is protected.
+- When the package fails a task, because its token fetch failed or the mutator refused a redirect, the completion handler runs on the session's delegate queue, as URLSession runs it. Before, it ran on a background queue.
+- A URL with a host and no path, such as `https://api.example.com?a=1`, is signed with the path `/`, which is how URLSession sends it. Before, a backend that rebuilds `@path`, `@request-target` or `@target-uri` from the request it received could not verify the signature.
+- The `@query` component now includes its leading `?`, as RFC 9421 requires. A URL with no query signs `?`.
+- The `@target-uri` component no longer includes the user name and password of a URL such as `https://user:password@api.example.com`. URLSession does not send them, so a backend could not verify the signature.
+
 ## [3.7.1] - 2026-12-01
 
 ### Added

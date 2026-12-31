@@ -17,11 +17,13 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
+import ObjectiveC
+import Approov
 
-/// Every line the layer writes goes through its logging level: OFF writes nothing, the loggable
+/// Every line the package writes goes through its logging level: OFF writes nothing, the loggable
 /// token and per-request substitution lines are DEBUG only, an invalid exclusion pattern is an
-/// ERROR, and the deprecated getMessageSignature warns once per process.
+/// ERROR.
 final class Logging370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
     private var targetURL: URL!
@@ -31,8 +33,8 @@ final class Logging370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -45,7 +47,7 @@ final class Logging370Tests: XCTestCase {
     override func tearDown() {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -61,16 +63,16 @@ final class Logging370Tests: XCTestCase {
 
     func testOffWritesNothing() {
         ApproovService.addExclusionURLRegex(urlRegex: "[unclosed")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertTrue(written().isEmpty, "OFF wrote: \(written().map { $0.1 })")
     }
 
     func testLoggableTokenOnlyAtDebug() {
         ApproovService.setLoggingLevel(.info)
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(written(containing: "updateRequest").count, 0, "a per-request token line at INFO")
         ApproovService.setLoggingLevel(.debug)
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(written(containing: "updateRequest"), [.debug])
     }
 
@@ -79,13 +81,52 @@ final class Logging370Tests: XCTestCase {
         var request = URLRequest(url: targetURL)
         request.setValue("missing-key", forHTTPHeaderField: "Api-Key")
         ApproovService.setLoggingLevel(.info)
-        _ = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+        _ = processed(request, sessionConfig: nil)
         XCTAssertEqual(written(containing: "Api-Key").count, 0, "a substitution line at INFO")
         ApproovService.setLoggingLevel(.debug)
-        _ = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+        _ = processed(request, sessionConfig: nil)
         let substitution = written().filter { $0.1.contains("Api-Key") }
         XCTAssertEqual(substitution.map { $0.0 }, [.debug])
         XCTAssertTrue(substitution.first?.1.contains("ARC: \(ApproovService.getLastARC())") ?? false, "no ARC: \(substitution)")
+    }
+
+    // gives each fetch result the rejection reasons while the body runs
+    private func withRejectionReasons(_ reasons: String, _ body: () throws -> Void) throws {
+        let result = Approov.fetchTokenAndWait(targetURL.absoluteString)
+        let method = try XCTUnwrap(class_getInstanceMethod(object_getClass(result), NSSelectorFromString("rejectionReasons")))
+        let block: @convention(block) (AnyObject) -> NSString = { _ in reasons as NSString }
+        let original = method_setImplementation(method, imp_implementationWithBlock(block))
+        defer { method_setImplementation(method, original) }
+        try body()
+    }
+
+    func testSubstitutionLineHasTheRejectionReasonsIfThereAreAny() throws {
+        ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
+        ApproovService.setLoggingLevel(.debug)
+        var request = URLRequest(url: targetURL)
+        request.setValue("missing-key", forHTTPHeaderField: "Api-Key")
+        for (reasons, isLogged) in [("rooted, debug", true), ("", false)] {
+            let count = written().count
+            try withRejectionReasons(reasons) { _ = processed(request, sessionConfig: nil) }
+            let line = try XCTUnwrap(written().dropFirst(count).first { $0.1.contains("Api-Key substitution") }).1
+            XCTAssertEqual(line.contains("rejection reasons"), isLogged, line)
+            XCTAssertTrue(line.contains(reasons) || !isLogged, line)
+        }
+    }
+
+    func testDirectFetchOutcomesAreOnlyAtDebug() throws {
+        let calls: [(String, () -> Void)] = [
+            ("fetchSecureString: lookup", { _ = try? ApproovService.fetchSecureString(key: "missing-key", newDef: nil) }),
+            ("fetchCustomJWT", { _ = try? ApproovService.fetchCustomJWT(payload: "{}") }),
+        ]
+        for (name, call) in calls {
+            ApproovService.setLoggingLevel(.info)
+            call()
+            XCTAssertEqual(written(containing: name), [], name)
+            ApproovService.setLoggingLevel(.debug)
+            call()
+            XCTAssertEqual(written(containing: name), [.debug], name)
+        }
     }
 
     func testInvalidExclusionPatternIsAnError() {
@@ -95,12 +136,4 @@ final class Logging370Tests: XCTestCase {
         XCTAssertTrue(ApproovService.getExclusionURLRegexs().isEmpty, "the invalid pattern was added")
     }
 
-    @available(*, deprecated)
-    func testGetMessageSignatureWarnsOncePerProcess() {
-        ApproovService.setLoggingLevel(.warning)
-        let first = ApproovService.getMessageSignature(message: "message")
-        _ = ApproovService.getMessageSignature(message: "message")
-        XCTAssertEqual(first, ApproovService.getAccountMessageSignature(message: "message"))
-        XCTAssertEqual(written(containing: "getMessageSignature"), [.warning])
-    }
 }

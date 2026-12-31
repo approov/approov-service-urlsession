@@ -28,12 +28,12 @@ import Foundation
 /// PinningURLSessionDelegate, which applies pinning and passes only the challenges pinning does not decide
 /// on to the caller's delegate. The redirect callback goes through it as well, so a redirect is protected
 /// afresh for its target, as it is for a session delegate.
-@available(iOS 15.0, *)
 final class PinningTaskDelegate: NSObject, URLSessionTaskDelegate {
-    private static let challengeSelectors: Set<Selector> = [
+    private static let handledSelectors: Set<Selector> = [
         #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:)),
         #selector(URLSessionTaskDelegate.urlSession(_:task:didReceive:completionHandler:)),
         #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)),
+        #selector(URLSessionTaskDelegate.urlSession(_:task:didFinishCollecting:)),
     ]
 
     // the delegate supplied by the caller for this task
@@ -42,15 +42,16 @@ final class PinningTaskDelegate: NSObject, URLSessionTaskDelegate {
     // applies pinning to challenges before any reach the caller's delegate
     private let pinningDelegate: PinningURLSessionDelegate
 
-    init(wrapping delegate: URLSessionTaskDelegate) {
+    init(wrapping delegate: URLSessionTaskDelegate, session: ApproovURLSession) {
         self.taskDelegate = delegate
         self.pinningDelegate = PinningURLSessionDelegate(with: delegate)
+        self.pinningDelegate.setAppSession(session)
     }
 
     // Challenges are claimed only when the caller's delegate implements them; otherwise URLSession delivers
     // them to the session delegate, which applies pinning itself.
     override func responds(to aSelector: Selector!) -> Bool {
-        if PinningTaskDelegate.challengeSelectors.contains(aSelector) {
+        if PinningTaskDelegate.handledSelectors.contains(aSelector) {
             return taskDelegate.responds(to: aSelector)
         }
         return super.responds(to: aSelector) || taskDelegate.responds(to: aSelector)
@@ -70,8 +71,13 @@ final class PinningTaskDelegate: NSObject, URLSessionTaskDelegate {
     }
 
     // A redirect goes through PinningURLSessionDelegate too, so the caller's delegate sees the follow-up with
-    // what the layer added stripped, and the request it chooses is protected afresh for its target.
+    // what the package added stripped, and the request it chooses is protected afresh for its target.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         pinningDelegate.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request, completionHandler: completionHandler)
+    }
+
+    // The metrics tell if the connection of the task was accepted, so they go through PinningURLSessionDelegate too.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        pinningDelegate.urlSession(session, task: task, didFinishCollecting: metrics)
     }
 }

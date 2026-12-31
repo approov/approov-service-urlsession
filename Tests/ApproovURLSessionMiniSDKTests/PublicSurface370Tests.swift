@@ -18,24 +18,22 @@ import XCTest
 import Foundation
 // a plain import, not @testable: this file only compiles if every name it uses is public
 import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
-/// The 3.7.0 common interface as an app sees it: the shared names, their 3.5.x aliases, and the
-/// reset that every initialize applies to them.
+/// The common interface as an app sees it: the shared names and their second names.
 final class PublicSurface370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         resetApproovServiceForTesting()
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
     }
 
     override func tearDown() {
-        ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         resetApproovServiceForTesting()
         super.tearDown()
     }
@@ -51,40 +49,12 @@ final class PublicSurface370Tests: XCTestCase {
         XCTAssertEqual(ApproovService.getTokenPrefix(), "")
     }
 
-    @available(*, deprecated)
-    func testDeprecatedHeaderAliasesSetTheSameState() {
-        ApproovService.setApproovHeader(header: "X-Token", prefix: "T ")
-        XCTAssertEqual(ApproovService.getTokenHeader(), "X-Token")
-        XCTAssertEqual(ApproovService.getTokenPrefix(), "T ")
-        XCTAssertEqual(ApproovService.getApproovTokenHeader(), "X-Token")
-        ApproovService.setApproovTraceIDHeader(header: "X-Trace")
-        XCTAssertEqual(ApproovService.getTraceIDHeader(), "X-Trace")
-        XCTAssertEqual(ApproovService.getApproovTraceIDHeader(), "X-Trace")
-    }
-
     func testTraceIDHeaderSharedNames() {
         XCTAssertEqual(ApproovService.getTraceIDHeader(), "Approov-TraceID")
         ApproovService.setTraceIDHeader(header: "X-Trace")
         XCTAssertEqual(ApproovService.getTraceIDHeader(), "X-Trace")
         ApproovService.setTraceIDHeader(header: nil)
         XCTAssertNil(ApproovService.getTraceIDHeader())
-    }
-
-    func testUseApproovStatusIfNoTokenHasAGetter() {
-        XCTAssertFalse(ApproovService.getUseApproovStatusIfNoToken())
-        ApproovService.setUseApproovStatusIfNoToken(shouldUse: true)
-        XCTAssertTrue(ApproovService.getUseApproovStatusIfNoToken())
-    }
-
-    func testInitializeResetsTheSharedSettings() throws {
-        ApproovService.setTokenHeader(header: "Authorization", prefix: "Bearer ")
-        ApproovService.setTraceIDHeader(header: nil)
-        ApproovService.setUseApproovStatusIfNoToken(shouldUse: true)
-        try ApproovService.initialize(config: validInitialConfig, comment: nil)
-        XCTAssertEqual(ApproovService.getTokenHeader(), "Approov-Token")
-        XCTAssertEqual(ApproovService.getTokenPrefix(), "")
-        XCTAssertEqual(ApproovService.getTraceIDHeader(), "Approov-TraceID")
-        XCTAssertFalse(ApproovService.getUseApproovStatusIfNoToken())
     }
 
     func testEnabledSharedNamesMatchTheirAliases() throws {
@@ -96,7 +66,8 @@ final class PublicSurface370Tests: XCTestCase {
 
     func testSetInstallAttributesNeedsProtection() throws {
         XCTAssertNoThrow(try ApproovService.setInstallAttributes("signed.install.attributes"))
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        XCTAssertNoThrow(try ApproovService.setInstallAttrsInToken("signed.install.attributes"))
+        MockSDKAttesterProxyController.resetSdkForTesting()
         resetApproovServiceForTesting()
         try ApproovService.initialize(config: "", comment: nil)
         XCTAssertTrue(ApproovService.isApproovServiceEnabled())
@@ -104,33 +75,9 @@ final class PublicSurface370Tests: XCTestCase {
         XCTAssertThrowsError(try ApproovService.setInstallAttributes("signed.install.attributes")) { error in
             XCTAssertEqual(error.localizedDescription, "setInstallAttributes: SDK not initialized")
         }
+        XCTAssertThrowsError(try ApproovService.setInstallAttrsInToken("signed.install.attributes")) { error in
+            XCTAssertEqual(error.localizedDescription, "setInstallAttrsInToken: SDK not initialized")
+        }
     }
 
-    func testACustomMutatorCanReadTheChanges() throws {
-        let url = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
-        final class Recorder: ApproovServiceMutator {
-            var tokenHeader: String?
-            var traceHeader: String?
-            var headers: [String] = []
-            var queryKeys: [String] = []
-            var originalURL: String?
-            func handleInterceptorProcessedRequest(_ request: URLRequest,
-                                                   changes: ApproovRequestMutations) throws -> URLRequest {
-                tokenHeader = changes.getTokenHeaderKey()
-                traceHeader = changes.getTraceIDHeaderKey()
-                headers = changes.getSubstitutionHeaderKeys()
-                queryKeys = changes.getSubstitutionQueryParamKeys()
-                originalURL = changes.getOriginalURL()
-                return request
-            }
-        }
-        let recorder = Recorder()
-        ApproovService.setServiceMutator(recorder)
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: url), sessionConfig: nil)
-        XCTAssertEqual(recorder.tokenHeader, "Approov-Token")
-        XCTAssertEqual(recorder.traceHeader, "Approov-TraceID")
-        XCTAssertEqual(recorder.headers, [])
-        XCTAssertEqual(recorder.queryKeys, [])
-        XCTAssertNil(recorder.originalURL)
-    }
 }

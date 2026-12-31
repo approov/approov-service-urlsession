@@ -16,17 +16,19 @@ jobs:
       # Worker endpoints: consumed from GitHub organisation variables first.
       # If the org variable is not set the value is an empty string; the probe
       # step below falls back to the same hardcoded defaults that are baked into
-      # the mini-sdk (MiniAttesterConfig / Approov.m), keeping them in sync.
+      # the test SDK (MiniAttesterConfig / Approov.m), keeping them in sync.
       # Worker management (create / redeploy) logic is centralized in the
       # core-service-layers-testing script, but invoked here when needed.
       TESTING_REPLY_URL: ${{ vars.TESTING_REPLY_URL }}
       TESTING_REPLY_URL_UNPROTECTED: ${{ vars.TESTING_REPLY_URL_UNPROTECTED }}
+      # Optional: a test that needs this endpoint is skipped if the variable is not set
+      TESTING_REPLY_URL_PINNING_ONLY: ${{ vars.TESTING_REPLY_URL_PINNING_ONLY }}
       # Required for the redeploy script invocation on failure
       CLOUDFLARE_API_TOKEN_WORKERS_DEV: ${{ secrets.CLOUDFLARE_API_TOKEN_WORKERS_DEV }}
       CLOUDFLARE_ACCOUNT_ID_WORKERS_DEV: ${{ secrets.CLOUDFLARE_ACCOUNT_ID_WORKERS_DEV }}
-      # iOS Mini-SDK configuration for Package.swift
+      # iOS test SDK configuration for Package.swift
       APPROOV_USE_MINI_SDK: "1"
-      APPROOV_MINI_SDK_PATH: "../core-service-layers-testing/mini-sdk-3.7.0/ios"
+      APPROOV_MINI_SDK_PATH: "../core-service-layers-testing/mock-sdk/ios"
 
     steps:
       # -----------------------------------------------------------------------
@@ -50,17 +52,17 @@ jobs:
         with:
           repository: approov/core-service-layers-testing
           # this branch carries the test harness for this release line
-          ref: spec/okhttp-release-3.7.0
+          ref: release/4.0.x
           token: ${{ secrets.CORE_SERVICE_LAYERS_TESTING_PAT }}
           path: core-service-layers-testing
 
       # -----------------------------------------------------------------------
       # 3. Verify worker endpoints (with auto-redeploy)
       #
-      #    URLs are resolved with the following precedence (mirrors the mini-sdk
+      #    URLs are resolved with the following precedence (mirrors the test SDK
       #    fallback logic in MiniAttesterConfig / Approov.m):
       #      1. GitHub org variable  (TESTING_REPLY_URL / _UNPROTECTED)
-      #      2. Mini-SDK hardcoded defaults (the echo workers)
+      #      2. Test SDK hardcoded defaults (the echo workers)
       #
       #    If the workers are unavailable, this step invokes the management
       #    script in core-service-layers-testing to redeploy them.
@@ -122,7 +124,7 @@ jobs:
       # -----------------------------------------------------------------------
       # 5. Build and run tests
       #    Swift is invoked from inside the checked-out service directory.
-      #    The mini-sdk is already available via the sibling path wired into
+      #    The test SDK is already available via the sibling path wired into
       #    Package.swift — no extra configuration needed here.
       # -----------------------------------------------------------------------
       - name: Build and Test (SwiftPM)
@@ -148,6 +150,7 @@ jobs:
           PASS  = "\u2705"
           FAIL  = "\u274c"
           SKIP  = "\u23ed\ufe0f"
+          ICONS = {"passed": PASS, "failed": FAIL, "skipped": SKIP}
 
           output_path = "test_output.txt"
           if not os.path.exists(output_path):
@@ -159,7 +162,7 @@ jobs:
 
           # Regex for Swift/XCTest output:
           # Test Case '-[Suite.TestClass testName]' passed (0.123 seconds).
-          test_re = re.compile(r"Test Case '-\[(?P<suite>[^. ]+)\.(?P<class>[^ ]+) (?P<name>[^\]]+)\]' (?P<status>passed|failed) \((?P<time>[0-9.]+) seconds\)")
+          test_re = re.compile(r"Test Case '-\[(?P<suite>[^. ]+)\.(?P<class>[^ ]+) (?P<name>[^\]]+)\]' (?P<status>passed|failed|skipped) \((?P<time>[0-9.]+) seconds\)")
           
           results = []
           for line in lines:
@@ -179,17 +182,18 @@ jobs:
 
           total = len(results)
           passed = sum(1 for r in results if r["status"] == "passed")
-          failed = total - passed
+          skipped = sum(1 for r in results if r["status"] == "skipped")
+          failed = total - passed - skipped
           overall_ok = (failed == 0)
 
           # ── Console output ──────────────────────────────────────────────────
           icon = PASS if overall_ok else FAIL
           print()
           print(f"{'='*70}")
-          print(f"  {icon}  Swift Test Summary  |  {passed}/{total} passed  |  {failed} failed")
+          print(f"  {icon}  Swift Test Summary  |  {passed}/{total} passed  |  {failed} failed  |  {skipped} skipped")
           print(f"{'='*70}")
           for r in results:
-              print(f"  {PASS if r['status'] == 'passed' else FAIL}  {r['name']:<55} ({r['time']:.3f}s)")
+              print(f"  {ICONS[r['status']]}  {r['name']:<55} ({r['time']:.3f}s)")
           print()
 
           # ── GitHub Job Summary (markdown) ───────────────────────────────────
@@ -198,11 +202,11 @@ jobs:
               with open(summary_path, "a") as md:
                   badge = "\U0001f7e2 PASSED" if overall_ok else "\U0001f534 FAILED"
                   md.write(f"### Swift Tests &nbsp; {badge}\n\n")
-                  md.write(f"> **{passed} passed** &nbsp;|&nbsp; **{failed} failed** &nbsp;|&nbsp; **{total} total**\n\n")
+                  md.write(f"> **{passed} passed** &nbsp;|&nbsp; **{failed} failed** &nbsp;|&nbsp; **{skipped} skipped** &nbsp;|&nbsp; **{total} total**\n\n")
                   md.write("| Status | Test Case | Time |\n")
                   md.write("|--------|-----------|-----:|\n")
                   for r in results:
-                      icon = "\U0001f7e2" if r["status"] == "passed" else "\U0001f534"
+                      icon = ICONS[r["status"]]
                       md.write(f"| {icon} | `{r['name']}` | {r['time']:.3f}s |\n")
 
           sys.exit(0 if overall_ok else 1)

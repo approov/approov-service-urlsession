@@ -15,16 +15,14 @@
 // THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import XCTest
+import Combine
 import Foundation
 import Combine
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
-/// The errors a request can fail with. A standard decision keeps its 3.5.x ApproovError. The app's own
-/// abort, a URLError, reaches the app unchanged. Anything else a hook throws, an ApproovError the app's
-/// own code threw included, is a URLError naming the hook with the original underlying. A failed request
-/// fails alone: the session stays valid.
+/// The errors a request can fail with. A failed request fails alone: the session stays valid.
 final class ErrorSurface370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
     private var targetURL: URL!
@@ -34,8 +32,8 @@ final class ErrorSurface370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.error)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -48,84 +46,9 @@ final class ErrorSurface370Tests: XCTestCase {
     override func tearDown() {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
-        ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
-    }
-
-    private struct AppError: Error {}
-
-    // a mutator whose token decision throws the given error
-    private final class Throwing: ApproovServiceMutator {
-        let error: Error
-        init(_ error: Error) { self.error = error }
-        func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult,
-                                               url: String) throws -> Bool {
-            throw error
-        }
-    }
-
-    private func update() -> ApproovUpdateResponse {
-        return ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
-    }
-
-    func testTheAppsOwnURLErrorIsUnchanged() {
-        let abort = URLError(.notConnectedToInternet)
-        ApproovService.setServiceMutator(Throwing(abort))
-        let response = update()
-        XCTAssertEqual(response.decision, .ShouldFail)
-        XCTAssertEqual(response.error as? URLError, abort)
-        XCTAssertThrowsError(try ApproovService.signRequest(URLRequest(url: targetURL))) { error in
-            XCTAssertEqual(error as? URLError, abort)
-        }
-    }
-
-    func testAnyOtherHookErrorIsAURLErrorNamingTheHook() throws {
-        for thrown in [AppError() as Error, ApproovError.permanentError(message: "app's own")] {
-            ApproovService.setServiceMutator(Throwing(thrown))
-            let response = update()
-            XCTAssertEqual(response.decision, .ShouldFail)
-            let error = try XCTUnwrap(response.error as? URLError, "\(String(describing: response.error))")
-            XCTAssertEqual(error.code, .unknown)
-            XCTAssertTrue(error.localizedDescription.contains("handleInterceptorFetchTokenResult"), error.localizedDescription)
-            XCTAssertNotNil(error.userInfo[NSUnderlyingErrorKey], "the original is not underlying")
-        }
-        lock.lock(); let lines = errorLines; lock.unlock()
-        XCTAssertEqual(lines.filter { $0.contains("handleInterceptorFetchTokenResult") }.count, 2, "\(lines)")
-    }
-
-    func testAStandardDecisionKeepsItsApproovError() {
-        // a custom mutator that delegates to CLOSE_FAILURE makes the standard decision
-        final class Delegating: ApproovServiceMutator {
-            func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult,
-                                                   url: String) throws -> Bool {
-                return try ApproovCloseFailureMutator.CLOSE_FAILURE.handleInterceptorFetchTokenResult(approovResults, url: url)
-            }
-        }
-        for mutator in [ApproovCloseFailureMutator.CLOSE_FAILURE, Delegating()] as [ApproovServiceMutator] {
-            ApproovService.setServiceMutator(mutator)
-            MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
-                "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"NO_NETWORK\"}}")
-            let response = update()
-            XCTAssertEqual(response.decision, .ShouldRetry, String(describing: mutator))
-            guard case .networkingError? = response.error as? ApproovError else {
-                return XCTFail("\(mutator): \(String(describing: response.error))")
-            }
-        }
-    }
-
-    func testARequiredBodyDigestFailureIsAURLError() throws {
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true)
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
-        var request = URLRequest(url: targetURL)
-        request.httpMethod = "POST"
-        request.httpBodyStream = InputStream(data: Data("streamed".utf8))
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
-        XCTAssertEqual(response.decision, .ShouldFail)
-        let error = try XCTUnwrap(response.error as? URLError, "\(String(describing: response.error))")
-        XCTAssertTrue(error.localizedDescription.contains("Failed to create required body digest"), error.localizedDescription)
     }
 
     // the app's session delegate, recording whether it was told the session became invalid
@@ -141,27 +64,32 @@ final class ErrorSurface370Tests: XCTestCase {
     }
 
     func testAFailedTaskDoesNotInvalidateTheSession() {
+        ApproovService.setRequestDecider { _ in .fail }
         let delegate = SessionDelegate()
         delegate.completed = expectation(description: "task completed")
         let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\"}}")
         session.dataTask(with: targetURL).resume()
         wait(for: [delegate.completed!], timeout: 20)
         XCTAssertFalse(delegate.invalidated, "one failed request told the app its session became invalid")
     }
 
-    @available(iOS 13.0, *)
     func testAFailedPublisherLeavesTheOtherTasksAlone() {
         let delegate = SessionDelegate()
         let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let other = session.dataTask(with: targetURL)
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        ApproovService.setRequestDecider { _ in .fail }
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\"}}")
-        let (_, error) = session.dataTaskPublisherWithApproov(for: URLRequest(url: targetURL))
-        XCTAssertNotNil(error)
+        let failed = expectation(description: "publisher")
+        let subscription = session.dataTaskPublisherWithApproov(for: URLRequest(url: targetURL)).sink(receiveCompletion: {
+            if case .failure = $0 { failed.fulfill() }
+        }, receiveValue: { _ in })
+        wait(for: [failed], timeout: 20)
+        subscription.cancel()
         let settled = expectation(description: "cancellation would have reached the other task")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { settled.fulfill() }
         wait(for: [settled], timeout: 5)

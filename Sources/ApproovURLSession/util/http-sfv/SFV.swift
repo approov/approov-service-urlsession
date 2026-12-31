@@ -17,7 +17,7 @@
 import RawStructuredFieldValues
 import Foundation
 
-public class SFV {
+class SFV {
 
     static func serializeStringItem(item: StringItem) throws -> String? {
         var serializer = StructuredFieldValueSerializer()

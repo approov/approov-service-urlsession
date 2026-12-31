@@ -18,7 +18,7 @@ import XCTest
 import Foundation
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// A signature that cannot be produced is left out, and the line saying so is written once per process
 /// at a higher level, then at debug level.
@@ -30,7 +30,7 @@ final class MissingSignatureLogging371Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.debug)
         try ApproovService.initialize(config: testAccountID, comment: nil)
@@ -43,8 +43,7 @@ final class MissingSignatureLogging371Tests: XCTestCase {
     override func tearDown() {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
-        ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -54,16 +53,14 @@ final class MissingSignatureLogging371Tests: XCTestCase {
         return lines.filter { $0.1.contains(text) }.map { $0.0 }
     }
 
-    // sends one request with a signer for both signatures, the given ones being unavailable
+    // sends one request for which the given signatures are unavailable
     @discardableResult
     private func send(installMissing: Bool, accountMissing: Bool) throws -> URLRequest {
-        var signer = ApproovDefaultMessageSigning.combined()
-        if installMissing { signer = signer.setInstallMessageSignatureProviderForTesting { _ in "not-base64" } }
-        if accountMissing { signer = signer.setAccountMessageSignatureProviderForTesting { _ in "not-base64" } }
-        ApproovService.setServiceMutator(signer)
-        let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: try XCTUnwrap(URL(string: base + "/a"))),
+        ApproovMessageSigning.installSignatureForTesting = installMissing ? { _ in "not-base64" } : nil
+        ApproovMessageSigning.accountSignatureForTesting = accountMissing ? { _ in "not-base64" } : nil
+        let response = processed(URLRequest(url: try XCTUnwrap(URL(string: base + "/a"))),
                                                                sessionConfig: nil)
-        XCTAssertEqual(response.decision, .ShouldProceed, String(describing: response.error))
+        XCTAssertNil(response.error)
         return response.request
     }
 
@@ -94,7 +91,7 @@ final class MissingSignatureLogging371Tests: XCTestCase {
     func testResetRestoresTheFirstTimeBehaviour() throws {
         try send(installMissing: true, accountMissing: false)
         try send(installMissing: true, accountMissing: false)
-        ApproovDefaultMessageSigning.resetMissingSignatureLogsForTesting()
+        ApproovMessageSigning.resetForTesting()
         try send(installMissing: true, accountMissing: false)
         XCTAssertEqual(levels(containing: "install message signature unavailable, signed without it"), [.warning, .debug, .warning])
     }

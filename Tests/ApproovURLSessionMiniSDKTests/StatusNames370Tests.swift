@@ -18,9 +18,9 @@ import XCTest
 import Foundation
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
-/// A status that leaves the layer, in the token header or in an error, is the SDK's token fetch
+/// A status that leaves the package, in the token header or in an error, is the SDK's token fetch
 /// status name as the Android SDK spells it, never the iOS SDK's prose.
 final class StatusNames370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
@@ -29,28 +29,27 @@ final class StatusNames370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
     }
 
     override func tearDown() {
-        ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
 
     private func nextTokenFetch(_ status: String) {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"\(status)\"}}")
     }
 
     func testEveryStatusHasItsName() {
         let expected: [(ApproovTokenFetchStatus, String)] = [
-            (.success, "SUCCESS"), (.noNetwork, "NO_NETWORK"), (.mitmDetected, "MITM_DETECTED"),
+            (.success, "SUCCESS"), (.noNetwork, "NO_NETWORK"), (.untrustedNetwork, "UNTRUSTED_NETWORK"),
             (.poorNetwork, "POOR_NETWORK"), (.noApproovService, "NO_APPROOV_SERVICE"), (.badURL, "BAD_URL"),
             (.unknownURL, "UNKNOWN_URL"), (.unprotectedURL, "UNPROTECTED_URL"),
             (.notInitialized, "NOT_INITIALIZED"), (.rejected, "REJECTED"), (.disabled, "DISABLED"),
@@ -60,39 +59,6 @@ final class StatusNames370Tests: XCTestCase {
         for (status, name) in expected {
             XCTAssertEqual(ApproovService.statusName(status), name)
         }
-    }
-
-    func testTheTokenHeaderCarriesTheStatusName() throws {
-        // a mutator that lets a failure proceed, so that the status reaches the token header
-        final class Proceeding: ApproovServiceMutator {
-            func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult,
-                                                   url: String) throws -> Bool {
-                return true
-            }
-        }
-        ApproovService.setServiceMutator(Proceeding())
-        ApproovService.setTokenHeader(header: "Authorization", prefix: "Bearer ")
-        ApproovService.setUseApproovStatusIfNoToken(shouldUse: true)
-        nextTokenFetch("NO_APPROOV_SERVICE")
-        let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
-        XCTAssertEqual(response.request.value(forHTTPHeaderField: "Authorization"), "Bearer NO_APPROOV_SERVICE")
-    }
-
-    func testTheDefaultTokenFailureNamesTheStatus() {
-        nextTokenFetch("NO_NETWORK")
-        let response = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
-        XCTAssertEqual(response.error?.localizedDescription, "Approov token fetch for \(targetURL.absoluteString): NO_NETWORK")
-    }
-
-    func testTheTokenFailureShowsTheURLWithoutUserInfoQueryOrFragment() throws {
-        let host = try XCTUnwrap(targetURL.host)
-        let url = try XCTUnwrap(URL(string: "https://user:password@\(host):8443/v1/items?api_key=query-secret#part"))
-        nextTokenFetch("NO_NETWORK")
-        let network = ApproovService.updateRequestWithApproov(request: URLRequest(url: url), sessionConfig: nil)
-        XCTAssertEqual(network.error?.localizedDescription, "Approov token fetch for https://\(host):8443/v1/items: NO_NETWORK")
-        nextTokenFetch("REJECTED")
-        let rejected = ApproovService.updateRequestWithApproov(request: URLRequest(url: url), sessionConfig: nil)
-        XCTAssertEqual(rejected.error?.localizedDescription, "Approov token fetch for https://\(host):8443/v1/items: REJECTED")
     }
 
     func testTheLoggableURLKeepsOnlySchemeHostPortAndPath() {
@@ -106,7 +72,7 @@ final class StatusNames370Tests: XCTestCase {
     func testADirectMethodFailureNamesTheStatus() {
         nextTokenFetch("POOR_NETWORK")
         XCTAssertThrowsError(try ApproovService.fetchToken(url: targetURL.absoluteString)) { error in
-            XCTAssertEqual(error.localizedDescription, "fetchToken network error: POOR_NETWORK")
+            XCTAssertEqual(error.localizedDescription, "fetchToken: POOR_NETWORK")
         }
     }
 }

@@ -17,10 +17,10 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
-/// getLastARC reports the ARC of the most recent fetch the layer made, from the request path or a
-/// direct method, and makes no fetch of its own. The layer keeps no failure cache: every request asks
+/// getLastARC reports the ARC of the most recent fetch the package made, from the request path or a
+/// direct method, and makes no fetch of its own. The package keeps no failure cache: every request asks
 /// the SDK.
 final class FetchState370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
@@ -29,63 +29,63 @@ final class FetchState370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
-        MiniSDKAttesterProxyController.clearCallLog()
+        MockSDKAttesterProxyController.clearCallLog()
     }
 
     override func tearDown() {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
 
     private func nextFetch(_ operation: String, status: String, arc: String) {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"\(operation)\", \"response\": {\"status\": \"\(status)\", \"arc\": \"\(arc)\"}}")
     }
 
     private func tokenFetches() -> Int {
-        MiniSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchApproovTokenAndWait:") }.count
+        MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchApproovTokenAndWait:") }.count
     }
 
     func testGetLastARCMakesNoFetch() {
         XCTAssertEqual(ApproovService.getLastARC(), "", "no fetch has been made since initialization")
-        XCTAssertEqual(MiniSDKAttesterProxyController.callLog(), [])
+        XCTAssertEqual(MockSDKAttesterProxyController.callLog(), [])
     }
 
     func testGetLastARCIsTheRequestPathFetchARC() {
         nextFetch("fetchApproovToken", status: "SUCCESS", arc: "ARCREQUEST")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
-        let fetches = MiniSDKAttesterProxyController.callLog()
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
+        let fetches = MockSDKAttesterProxyController.callLog()
         XCTAssertEqual(ApproovService.getLastARC(), "ARCREQUEST")
-        XCTAssertEqual(MiniSDKAttesterProxyController.callLog(), fetches, "getLastARC made a fetch")
+        XCTAssertEqual(MockSDKAttesterProxyController.callLog(), fetches, "getLastARC made a fetch")
     }
 
     func testGetLastARCFollowsTheMostRecentFetch() {
         nextFetch("fetchApproovToken", status: "SUCCESS", arc: "ARCFIRST")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
-        nextFetch("fetchApproovToken", status: "REJECTED", arc: "ARCREJECTED")
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
+        nextFetch("fetchApproovToken", status: "NO_NETWORK", arc: "ARCSECOND")
         XCTAssertThrowsError(try ApproovService.fetchToken(url: targetURL.absoluteString))
-        XCTAssertEqual(ApproovService.getLastARC(), "ARCREJECTED", "a direct method's fetch is the most recent")
+        XCTAssertEqual(ApproovService.getLastARC(), "ARCSECOND", "a direct method's fetch is the most recent")
     }
 
-    func testInitializeClearsTheLastARC() throws {
+    func testInitializeKeepsTheLastARC() throws {
         nextFetch("fetchApproovToken", status: "SUCCESS", arc: "ARCBEFORE")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(ApproovService.getLastARC(), "ARCBEFORE")
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
-        XCTAssertEqual(ApproovService.getLastARC(), "")
+        XCTAssertEqual(ApproovService.getLastARC(), "ARCBEFORE")
     }
 
     func testAFailedFetchIsNotCached() {
         nextFetch("fetchApproovToken", status: "NO_NETWORK", arc: "ARCNONETWORK")
-        _ = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
-        let second = ApproovService.updateRequestWithApproov(request: URLRequest(url: targetURL), sessionConfig: nil)
+        _ = processed(URLRequest(url: targetURL), sessionConfig: nil)
+        let second = processed(URLRequest(url: targetURL), sessionConfig: nil)
         XCTAssertEqual(tokenFetches(), 2, "the second request did not reach the SDK")
-        XCTAssertEqual(second.decision, .ShouldProceed, "the second request got the first request's failure")
+        XCTAssertNil(second.error, "the second request got the first request's failure")
     }
 }

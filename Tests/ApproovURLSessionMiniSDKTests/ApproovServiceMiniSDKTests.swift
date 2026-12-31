@@ -4,11 +4,11 @@ import Combine
 import CryptoKit
 @testable import ApproovURLSessionPackage
 import Approov
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
-/// Integration tests for the ApproovService URLSession service layer.
+/// Integration tests for the ApproovService URLSession package.
 ///
-/// Tests are grouped by area: initialization, request processing, mutators, pinning,
+/// Tests are grouped by area: initialization, request processing, request decisions, pinning,
 /// message signing and secure strings.
 final class ApproovServiceMiniSDKTests: XCTestCase {
     private let validInitialConfig = testAccountID
@@ -16,8 +16,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try initializeService(comment: nil)
@@ -25,8 +25,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     override func tearDown() {
         cancellables.removeAll()
-        ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -42,9 +41,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
         let differentConfig = "#cb-other#mAxOF0ekJUOC36J5XWmVmVipOcUoEdMjhPSp2FVtyTo="
         XCTAssertThrowsError(try ApproovService.initialize(config: differentConfig, comment: nil)) { error in
-            guard case let ApproovError.initializationFailure(message) = error else {
-                return XCTFail("Expected initializationFailure, got \(error)")
-            }
+            XCTAssertNil(error as? ApproovError, "the error of the SDK was changed")
+            let message = error.localizedDescription
             XCTAssertTrue(message.contains("Approov SDK already initialized with a different configuration"),
                           "Unexpected message: \(message)")
         }
@@ -52,13 +50,13 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §1 Empty Configuration (Valid Comment) / Empty Configuration (Empty Comment)
     ///
-    /// Initializing with an empty config should keep the service layer initialized
+    /// Initializing with an empty config should keep the package initialized
     /// while forwarding requests without Approov mutations.
     func testInitializeWithEmptyConfigForwardsPlainRequests() throws {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
         let domainsJSON = "\"protectedDomains\": [\"\(targetHost)\"]"
-        MiniSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
+        MockSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: "", comment: nil)
@@ -78,10 +76,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// Initializing first with an empty config should allow a later valid config
     /// to enable Approov protection at runtime.
     func testInitializeWithEmptyConfigCanLaterEnableApproov() throws {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
         let domainsJSON = "\"protectedDomains\": [\"\(targetHost)\"]"
-        MiniSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
+        MockSDKAttesterProxyController.loadScenarioJSON(scenarioJSON(caseName: uniqueCaseName(prefix: "target-host"), body: domainsJSON))
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: "", comment: nil)
@@ -106,10 +104,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
     }
 
-    /// §1 Cross-Service-Layer Same Config Initialization
+    /// §1 Several Packages, Same Config Initialization
     ///
-    /// If another service layer has already initialized the native SDK with the
-    /// same config, this service layer should still initialize successfully when
+    /// If another package has already initialized the native SDK with the
+    /// same config, this package should still initialize successfully when
     /// it is unaware of that earlier initialization.
     func testInitializeSucceedsWhenNativeSdkAlreadyInitializedWithSameConfig() throws {
         ApproovService.resetForTesting()
@@ -119,20 +117,18 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         XCTAssertTrue(ApproovService.isApproovEnabled())
     }
 
-    /// §1 Cross-Service-Layer Different Config Initialization
+    /// §1 Several Packages, Different Config Initialization
     ///
-    /// If another service layer has already initialized the native SDK with a
-    /// different config, this service layer should surface the native error rather
+    /// If another package has already initialized the native SDK with a
+    /// different config, this package should surface the native error rather
     /// than silently accepting it.
     func testInitializeRejectsWhenNativeSdkAlreadyInitializedWithDifferentConfig() throws {
         ApproovService.resetForTesting()
         let differentConfig = "#cb-other#mAxOF0ekJUOC36J5XWmVmVipOcUoEdMjhPSp2FVtyTo="
 
         XCTAssertThrowsError(try ApproovService.initialize(config: differentConfig, comment: nil)) { error in
-            guard case let ApproovError.initializationFailure(message) = error else {
-                return XCTFail("Expected initializationFailure, got \(error)")
-            }
-            XCTAssertEqual(message, "Error initializing Approov SDK: Approov SDK already initialized with a different configuration")
+            XCTAssertNil(error as? ApproovError, "the error of the SDK was changed")
+            XCTAssertEqual(error.localizedDescription, "Approov SDK already initialized with a different configuration")
         }
 
         XCTAssertFalse(ApproovService.isInitialized())
@@ -141,24 +137,16 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     // MARK: - §2 Request Processing & Token Behaviors
 
-    /// §2 Precheck Evaluation
-    ///
-    /// A call to precheck() should trigger a secure string fetch and evaluate
-    /// UNKNOWN_KEY as a success path.
-    func testPrecheckTreatsUnknownKeyAsSuccess() throws {
-        XCTAssertNoThrow(try ApproovService.precheck())
-    }
-
     /// §2 (Supporting test)
     ///
     /// Verifies the Mini SDK returns a stable device ID for the test environment.
-    func testGetDeviceIDReturnsMiniSDKDeviceID() {
-        XCTAssertEqual(ApproovService.getDeviceID(), "daIvmEWBA2gvZny7a/RC/w==")
+    func testGetDeviceIDReturnsMiniSDKDeviceID() throws {
+        XCTAssertEqual(try ApproovService.getDeviceID(), "daIvmEWBA2gvZny7a/RC/w==")
     }
 
     /// §2 Protected Request Processing / Token Binding Hash
     ///
-    /// A protected request is processed and modified by the service layer.
+    /// A protected request is processed and modified by the package.
     /// The token's `pay` claim should contain the SHA256 hash of the binding header value.
     /// Also tests header and query parameter substitution.
     func testUpdateRequestAddsTokenTraceBindingHashAndSubstitutions() throws {
@@ -217,9 +205,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §2 Missing Artifacts Fallback
     ///
     /// When the Approov service is unavailable (NO_APPROOV_SERVICE), the request
-    /// proceeds with an empty token header and the trace ID, as evidence that Approov
-    /// processing occurred (3.7.0; 3.5.x sent neither).
-    func testUpdateRequestNoApproovServiceProceedsWithAnEmptyToken() throws {
+    /// proceeds without a token header, with the status and trace headers.
+    func testUpdateRequestNoApproovServiceProceedsWithItsStatus() throws {
         try reinitializeServiceWithTargetHost()
         setDirective(
             """
@@ -236,14 +223,15 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let reply = fetchNetworkReply(for: request)
 
         XCTAssertNotNil(reply, "Expected to receive a reply from worker when proceeding without token")
-        XCTAssertEqual(getHeader(from: reply, key: "Approov-Token"), "")
+        XCTAssertNil(getHeader(from: reply, key: "Approov-Token"))
+        XCTAssertEqual(getHeader(from: reply, key: "Approov-Status"), "NO_APPROOV_SERVICE")
         XCTAssertNotNil(getHeader(from: reply, key: "Approov-TraceID"))
     }
 
     /// §2 Exclusion URL Matching
     ///
     /// An excluded URL (using regular expression checks) should not be processed
-    /// by the service layer.
+    /// by the package.
     func testUpdateRequestCanIgnoreExcludedURL() throws {
         let exclusionStr = "^.*excluded.*$"
         ApproovService.addExclusionURLRegex(urlRegex: exclusionStr)
@@ -272,10 +260,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         )
 
         XCTAssertThrowsError(try ApproovService.fetchToken(url: targetURLString)) { error in
-            guard case let ApproovError.networkingError(message) = error else {
+            guard case let ApproovError.networkingError(message, _) = error else {
                 return XCTFail("Expected networkingError, got \(error)")
             }
-            XCTAssertEqual(message, "fetchToken network error: NO_NETWORK")
+            XCTAssertEqual(message, "fetchToken: NO_NETWORK")
         }
     }
 
@@ -283,7 +271,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     ///
     /// Verifies that Combine's dataTaskPublisher correctly receives Approov-mutated
     /// request headers (token and trace ID).
-    @available(macOS 10.15, *)
     func testDataTaskPublisherWithApproovSendsMutatedRequest() throws {
         try reinitializeServiceWithTargetHost()
 
@@ -294,10 +281,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let session = ApproovURLSession(configuration: configuration)
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
 
-        let (publisher, error) = session.dataTaskPublisherWithApproov(for: request)
-        XCTAssertNil(error)
-
-        publisher
+        session.dataTaskPublisherWithApproov(for: request)
             .sink(
                 receiveCompletion: { completion in
                     if case let .failure(error) = completion {
@@ -322,7 +306,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     ///
     /// signRequest() should return a protected request that can be handed to an
     /// HTTP transport that owns its own URLSession. This mirrors
-    /// updateRequestWithApproov's token, substitution, binding, and message
+    /// ApproovURLSession's token, substitution, binding, and message
     /// signing behavior without using ApproovURLSession for the final request.
     func testSignRequestAddsTokenSubstitutionsBindingHashAndSignatureHeaders() throws {
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
@@ -342,10 +326,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         ApproovService.setBindingHeader(header: "Authorization")
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
         ApproovService.addSubstitutionQueryParam(key: "api_key")
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: "\(targetURLString)?api_key=query-key")))
         request.httpMethod = "GET"
@@ -360,8 +340,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let token = try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertFalse(token.isEmpty)
         XCTAssertNotNil(signedRequest.value(forHTTPHeaderField: "Approov-TraceID"))
-        XCTAssertTrue(try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Signature-Input")).hasPrefix("account="))
-        XCTAssertTrue(try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Signature")).hasPrefix("account="))
+        XCTAssertTrue(try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Signature-Input")).hasPrefix("install="))
+        XCTAssertTrue(try XCTUnwrap(signedRequest.value(forHTTPHeaderField: "Signature")).hasPrefix("install="))
 
         let payload = try XCTUnwrap(decodeJWTBody(token))
         XCTAssertEqual(payload["pay"] as? String, sha256Base64("Bearer oauth-token"))
@@ -377,7 +357,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §2 Public Request Signing
     ///
     /// signRequest() should return the original request unchanged when the
-    /// service-layer decision is ShouldIgnore.
+    /// request gets nothing from the package.
     func testSignRequestReturnsOriginalRequestForIgnoredURL() throws {
         try reinitializeServiceWithTargetHost()
 
@@ -394,10 +374,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §2 Public Request Signing
     ///
-    /// signRequest() should surface retryable token fetch failures as
-    /// networking errors.
-    func testSignRequestThrowsNetworkingErrorForRetryDecision() throws {
+    /// signRequest() throws networkingError when the app stops a request
+    /// after a network status.
+    func testSignRequestThrowsNetworkingErrorForANetworkStatus() throws {
         try reinitializeServiceWithTargetHost()
+        ApproovService.setRequestDecider { _ in .fail }
         setDirective(
             """
             {
@@ -412,7 +393,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
 
         XCTAssertThrowsError(try ApproovService.signRequest(request)) { error in
-            guard case let ApproovError.networkingError(message) = error else {
+            guard case let ApproovError.networkingError(message, _) = error else {
                 return XCTFail("Expected networkingError, got \(error)")
             }
             XCTAssertTrue(message.contains("NO_NETWORK"), "Unexpected message: \(message)")
@@ -421,16 +402,17 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §2 Public Request Signing
     ///
-    /// signRequest() should surface fail-closed token fetch failures as
-    /// permanent errors.
-    func testSignRequestThrowsPermanentErrorForFailDecision() throws {
+    /// signRequest() throws fetchStatusError when the app stops a request
+    /// after any other status.
+    func testSignRequestThrowsFetchStatusErrorForAnyOtherStatus() throws {
         try reinitializeServiceWithTargetHost()
+        ApproovService.setRequestDecider { _ in .fail }
         setDirective(
             """
             {
               "operation": "fetchApproovToken",
               "response": {
-                "status": "REJECTED"
+                "status": "INTERNAL_ERROR"
               }
             }
             """
@@ -439,47 +421,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
 
         XCTAssertThrowsError(try ApproovService.signRequest(request)) { error in
-            guard case let ApproovError.permanentError(message) = error else {
-                return XCTFail("Expected permanentError, got \(error)")
+            guard case let ApproovError.fetchStatusError(message, _) = error else {
+                return XCTFail("Expected fetchStatusError, got \(error)")
             }
-            XCTAssertTrue(message.contains("REJECTED"), "Unexpected message: \(message)")
+            XCTAssertTrue(message.contains("INTERNAL_ERROR"), "Unexpected message: \(message)")
         }
-    }
-
-    // MARK: - §3 Service Mutators & Decision Overrides
-
-    struct ProceedOnFailureTestMutator: ApproovServiceMutator {
-        func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult, url: String) throws -> Bool {
-            return false // proceed without throwing
-        }
-    }
-
-    /// §3 Custom Mutators / Decision Overrides
-    ///
-    /// Overriding the default fail-closed behavior for MITM_DETECTED via a custom
-    /// ApproovServiceMutator allows the request to proceed without a token.
-    func testServiceMutatorOverridesFailClosedBehavior() throws {
-        try reinitializeServiceWithTargetHost()
-        
-        // Simulating MITM_DETECTED which normally throws a networkingError
-        setDirective(
-            """
-            {
-              "operation": "fetchApproovToken",
-              "response": {
-                "status": "MITM_DETECTED"
-              }
-            }
-            """
-        )
-        
-        ApproovService.setServiceMutator(ProceedOnFailureTestMutator())
-
-        let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        let reply = fetchNetworkReply(for: request)
-
-        XCTAssertNotNil(reply, "Expected to receive a reply from worker when proceeding due to overridden mutator")
-        XCTAssertNil(getHeader(from: reply, key: "Approov-Token"))
     }
 
     // MARK: - §4 Pinning Configuration & Scenarios
@@ -491,7 +437,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     func testPinningAcceptAny() throws {
         try reinitializeServiceWithTargetHost()
         
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"acceptAny\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"acceptAny\": true}")
         
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         let reply = fetchNetworkReply(for: request)
@@ -507,7 +453,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         try reinitializeServiceWithTargetHost()
         
         // Set pinning failure directive
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         
         let expectation = self.expectation(description: "network request failure")
         var receivedError: Error?
@@ -551,7 +497,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         XCTAssertNil(receivedError1, "Expected first request to succeed")
         
         // Now rotate pins to trigger failure, and we must create a new session since URLSession caches connections natively
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         session.invalidateAndCancel()
         session = ApproovURLSession(configuration: URLSessionConfiguration.ephemeral)
         
@@ -571,15 +517,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §5 Install Signature Success / Single Signature Application
     /// §2 Unprotected Request Processing
     ///
-    /// Install message signing successfully generates signature headers (install=...)
-    /// only once per request. Unprotected requests receive no signature headers.
-    func testUpdateRequestInstallMessageSigningAddsSignatureHeaders() throws {
+    /// A protected request gets the install and the account signature, each only once. Unprotected requests receive no signature headers.
+    func testAProtectedRequestGetsBothSignaturesOnce() throws {
         try reinitializeServiceWithTargetHost()
         
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -589,47 +530,12 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let signatureInput = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature-Input"))
         XCTAssertTrue(signatureInput.hasPrefix("install="))
         XCTAssertEqual(signatureInput.components(separatedBy: "install=").count, 2, "Should contain exactly one install signature input")
-        XCTAssertFalse(signatureInput.contains("account="))
+        XCTAssertEqual(signatureInput.components(separatedBy: "account=").count, 2, "Should contain exactly one account signature input")
         
         let signature = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature"))
         XCTAssertTrue(signature.hasPrefix("install="))
         XCTAssertEqual(signature.components(separatedBy: "install=").count, 2, "Should contain exactly one install signature")
-        XCTAssertFalse(signature.contains("account="))
-        
-        var unprotectedRequest = URLRequest(url: try XCTUnwrap(URL(string: unprotectedURLString)))
-        unprotectedRequest.httpMethod = "GET"
-        let unprotectedReply = fetchNetworkReply(for: unprotectedRequest)
-        
-        XCTAssertNil(getHeader(from: unprotectedReply, key: "Approov-Token"))
-        XCTAssertNil(getHeader(from: unprotectedReply, key: "Signature"))
-        XCTAssertNil(getHeader(from: unprotectedReply, key: "Signature-Input"))
-    }
-
-    /// §5 Account Message Signing
-    ///
-    /// Account message signing produces the expected signature headers (account=...).
-    func testUpdateRequestAccountMessageSigningAddsSignatureHeaders() throws {
-        try reinitializeServiceWithTargetHost()
-        
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-        let protectedReply = fetchNetworkReply(for: request)
-
-        XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
-        let signatureInput = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature-Input"))
-        XCTAssertTrue(signatureInput.hasPrefix("account="))
-        XCTAssertEqual(signatureInput.components(separatedBy: "account=").count, 2, "Should contain exactly one account signature input")
-        XCTAssertFalse(signatureInput.contains("install="))
-        
-        let signature = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature"))
-        XCTAssertTrue(signature.hasPrefix("account="))
         XCTAssertEqual(signature.components(separatedBy: "account=").count, 2, "Should contain exactly one account signature")
-        XCTAssertFalse(signature.contains("install="))
         
         var unprotectedRequest = URLRequest(url: try XCTUnwrap(URL(string: unprotectedURLString)))
         unprotectedRequest.httpMethod = "GET"
@@ -642,8 +548,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// §5 Install Key Generation Failure / Signing Failure Fallback
     ///
-    /// Install message signature fails if key pair generation fails; no signature
-    /// headers are added to the request, but the request proceeds with a token.
+    /// Without an install key pair, the request goes ahead with a token and the
+    /// account signature only.
     func testInstallMessageSigningFailsGracefullyIfKeyGenerationFails() throws {
         // Target host setup with no-install-key comment
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
@@ -656,34 +562,24 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             comment: "options:no-install-key"
         )
         
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
         let protectedReply = fetchNetworkReply(for: request)
 
         XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature-Input"))
+        XCTAssertEqual(getHeader(from: protectedReply, key: "Signature")?.hasPrefix("account="), true)
+        XCTAssertEqual(getHeader(from: protectedReply, key: "Signature-Input")?.hasPrefix("account="), true)
     }
 
     /// §5 Message Signature Fail-Open Coverage
     ///
     /// An invalid base64 account message signing result should not abort the
-    /// request. The request should proceed unsigned with earlier Approov
-    /// mutations intact.
+    /// request. The request should proceed with the install signature only.
     func testAccountMessageSigningInvalidBase64FailsOpen() throws {
         try reinitializeServiceWithTargetHost()
 
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning()
-            .setAccountMessageSignatureProviderForTesting { _ in "not-base64" }
-            .setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovMessageSigning.accountSignatureForTesting = { _ in "not-base64" }
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -691,38 +587,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
         XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
         XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-TraceID"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature-Input"))
-    }
-
-    /// §5 ES256 DER Decode Robustness
-    ///
-    /// Malformed and truncated ES256 ASN.1/DER install signatures should throw
-    /// inside the decoder, be caught by the fail-open signing policy, and allow
-    /// the request to proceed unsigned.
-    /// A fail-open must emit no signing headers, including ones the caller had already set. Before the
-    /// fix every fail-open path returned the inbound request untouched, so a stale Signature was
-    /// transmitted with a token and body it does not authenticate.
-    func testFailOpenStripsStaleSignatureHeadersSuppliedByTheCaller() throws {
-        try reinitializeServiceWithTargetHost()
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-        let signer = ApproovDefaultMessageSigning()
-            .setInstallMessageSignatureProviderForTesting { _ in Data([0x31, 0x00]).base64EncodedString() }
-            .setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-        request.setValue("install=:c3RhbGU=:", forHTTPHeaderField: "Signature")
-        request.setValue("install=(\"@method\")", forHTTPHeaderField: "Signature-Input")
-        request.setValue("sha-256=:c3RhbGU=:", forHTTPHeaderField: "Signature-Base-Digest")
-        let reply = fetchNetworkReply(for: request)
-
-        XCTAssertNotNil(getHeader(from: reply, key: "Approov-Token"), "the token must survive a fail-open")
-        XCTAssertNil(getHeader(from: reply, key: "Signature"), "a stale Signature survived the fail-open")
-        XCTAssertNil(getHeader(from: reply, key: "Signature-Input"), "a stale Signature-Input survived the fail-open")
-        XCTAssertNil(getHeader(from: reply, key: "Signature-Base-Digest"), "a stale Signature-Base-Digest survived the fail-open")
+        let signature = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature"))
+        XCTAssertTrue(signature.hasPrefix("install=") && !signature.contains("account="), signature)
+        let signatureInput = try XCTUnwrap(getHeader(from: protectedReply, key: "Signature-Input"))
+        XCTAssertTrue(signatureInput.hasPrefix("install=") && !signatureInput.contains("account="), signatureInput)
     }
 
     /// The body-digest case needs a body: generateBodyDigest mutates the provider's request before the
@@ -730,13 +598,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// signature covering it.
     func testFailOpenStripsTheBodyDigestItAlreadyAdded() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig("sha-256", required: false)
-        let signer = ApproovDefaultMessageSigning()
-            .setInstallMessageSignatureProviderForTesting { _ in Data([0x31, 0x00]).base64EncodedString() }
-            .setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
+        ApproovMessageSigning.installSignatureForTesting = { _ in Data([0x31, 0x00]).base64EncodedString() }
+        ApproovMessageSigning.accountSignatureForTesting = { _ in "not-base64" }
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
@@ -754,9 +617,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// addValue produced "install=:old:, install=:new:", which RFC 9421 verifiers reject.
     func testSigningHeadersReplaceAStaleValueRatherThanAppending() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "GET"
@@ -773,9 +633,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     private func initBypassMode() throws {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         let targetHost = try XCTUnwrap(URL(string: targetURLString)?.host)
-        MiniSDKAttesterProxyController.loadScenarioJSON(
+        MockSDKAttesterProxyController.loadScenarioJSON(
             scenarioJSON(caseName: uniqueCaseName(prefix: "bypass"), body: "\"protectedDomains\": [\"\(targetHost)\"]"))
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
@@ -784,7 +644,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// Approov disabled, app session delegate refuses, task delegate implements only the
     /// task-level callback. The app's session delegate must still decide, and must still refuse.
-    @available(iOS 15.0, *)
     func testAppSessionDelegateStillDecidesInBypassMode() async throws {
         try initBypassMode()
         let appSessionDelegate = RefusingSessionDelegate()
@@ -802,7 +661,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     /// Approov disabled. A classic task with a plain session-level auth callback must run.
-    @available(iOS 15.0, *)
     func testClassicTaskWorksInBypassMode() throws {
         try initBypassMode()
         let session = ApproovURLSession(configuration: .ephemeral)
@@ -822,11 +680,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         XCTAssertEqual(status, 200)
     }
 
-    /// a host where Approov signing is not configured. The application's own Content-Digest
+    /// signing is off. The application's own Content-Digest
     /// must survive; it is not ours to delete.
-    func testApplicationContentDigestSurvivesWhenSigningNotConfigured() throws {
+    func testApplicationContentDigestSurvivesWhenSigningIsOff() throws {
         try reinitializeServiceWithTargetHost()
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning())   // no factory configured
+        ApproovService.setMessageSigningEnabled(false)
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -843,8 +701,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// connect. Observing these tasks through the full request pipeline cancelled every one of them,
     /// because the Approov token fetch rejects a wss:// URL with "bad url". The reply worker accepts
     /// the upgrade, so an answered ping proves TLS and the upgrade completed and nothing cancelled the
-    /// task. A cancellation here means the layer broke it.
-    @available(iOS 15.0, *)
+    /// task. A cancellation here means the package broke it.
     func testWebSocketToAProtectedHostIsNotCancelledByTheLayer() throws {
         try reinitializeServiceWithTargetHost()
         let session = ApproovURLSession(configuration: .ephemeral, delegate: CompletionRecordingDelegate(), delegateQueue: nil)
@@ -863,12 +720,14 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     /// Pinning still applies to the upgrade, through the session delegate. Verified non-vacuous:
-    /// remove the forced pin failure and this test fails, because the upgrade then completes, as in the
-    /// positive path above, rather than being cancelled.
-    @available(iOS 15.0, *)
+    /// remove the wrong pin and this test fails, because the upgrade then completes, as in the positive
+    /// path above, rather than being cancelled. The pin is in the scenario because a WebSocket task makes
+    /// no token fetch, so the pins that the package read at initialize decide.
     func testWebSocketUpgradeIsPinned() throws {
-        try reinitializeServiceWithTargetHost()
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        let host = try XCTUnwrap(URL(string: targetURLString)?.host)
+        let wrongPin = Data(repeating: 0, count: 32).base64EncodedString()
+        try reinitializeServiceWithTargetHost(scenarioBody: "\"pins\": {\"public-key-sha256\": {\"\(host)\": [\"\(wrongPin)\"]}}")
+        XCTAssertEqual(ApproovPins.current()?[host], [wrongPin], "the package did not read the wrong pin")
         let recorder = CompletionRecordingDelegate()
         let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -884,7 +743,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// The guard covers WebSocket tasks: a task delegate that would answer the server-trust challenge
     /// is rejected. Contrast with the positive path, which is not cancelled.
-    @available(iOS 15.0, *)
     func testWebSocketTaskDelegateCannotDisplacePinning() throws {
         try reinitializeServiceWithTargetHost()
         let recorder = CompletionRecordingDelegate()
@@ -907,7 +765,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// forwards that callback with delegate.urlSession?(...), which is a no-op when the caller has not
     /// implemented it. The completion handler is then never called and the task never finishes.
     /// Exercised on an upload task, which is the shape that has no completion-handler variant in play.
-    @available(iOS 15.0, *)
     func testPartialDataDelegateDoesNotHangAnUpload() throws {
         try reinitializeServiceWithTargetHost()
         let caller = PartialDataDelegate()
@@ -942,6 +799,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         }
     }
 
+    /// A malformed or truncated install signature is left out, and the request goes ahead with the
+    /// account signature only.
     func testInstallMessageSigningMalformedDERFailsOpen() throws {
         let malformedSignatures: [(String, Data)] = [
             ("malformed-der", Data([0x31, 0x00])),
@@ -950,12 +809,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
         for (signatureMode, signature) in malformedSignatures {
             try reinitializeServiceWithTargetHost()
-            let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-                .setUseInstallMessageSigning()
-            let signer = ApproovDefaultMessageSigning()
-                .setInstallMessageSignatureProviderForTesting { _ in signature.base64EncodedString() }
-                .setDefaultFactory(factory)
-            ApproovService.setServiceMutator(signer)
+            ApproovMessageSigning.installSignatureForTesting = { _ in signature.base64EncodedString() }
 
             var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
             request.httpMethod = "GET"
@@ -963,82 +817,17 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
             XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"), "Failed for \(signatureMode)")
             XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-TraceID"), "Failed for \(signatureMode)")
-            XCTAssertNil(getHeader(from: protectedReply, key: "Signature"), "Failed for \(signatureMode)")
-            XCTAssertNil(getHeader(from: protectedReply, key: "Signature-Input"), "Failed for \(signatureMode)")
+            XCTAssertEqual(getHeader(from: protectedReply, key: "Signature")?.hasPrefix("account="), true, "Failed for \(signatureMode)")
+            XCTAssertEqual(getHeader(from: protectedReply, key: "Signature-Input")?.hasPrefix("account="), true, "Failed for \(signatureMode)")
         }
     }
 
-    /// §5 Message Signature Fail-Open Coverage
-    ///
-    /// A signature-base construction failure should not abort the request. The
-    /// request should proceed with token and trace headers, but without partial
-    /// signature headers.
-    func testUpdateRequestMessageSigningFailsOpenWhenSignatureBaseCannotBeBuilt() throws {
-        try reinitializeServiceWithTargetHost()
-
-        let baseParameters = SignatureParameters()
-        _ = baseParameters.addComponentIdentifier("X-Required-Missing")
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory(baseParametersOverride: baseParameters)
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-        let protectedReply = fetchNetworkReply(for: request)
-
-        XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-Token"))
-        XCTAssertNotNil(getHeader(from: protectedReply, key: "Approov-TraceID"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature"))
-        XCTAssertNil(getHeader(from: protectedReply, key: "Signature-Input"))
-    }
-
-    /// §5 Public Signing API Parity / Message Signature Fail-Open Coverage
-    ///
-    /// signRequest() should apply the same fail-open signing behavior as
-    /// automatic URLSession interception.
-    func testSignRequestMessageSigningFailsOpenWhenSignatureBaseCannotBeBuilt() throws {
-        try reinitializeServiceWithTargetHost()
-
-        let baseParameters = SignatureParameters()
-        _ = baseParameters.addComponentIdentifier("X-Required-Missing")
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory(baseParametersOverride: baseParameters)
-            .setUseAccountMessageSigning()
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-
-        let signedRequest = try ApproovService.signRequest(request)
-
-        XCTAssertNotNil(signedRequest.value(forHTTPHeaderField: "Approov-Token"))
-        XCTAssertNotNil(signedRequest.value(forHTTPHeaderField: "Approov-TraceID"))
-        XCTAssertNil(signedRequest.value(forHTTPHeaderField: "Signature"))
-        XCTAssertNil(signedRequest.value(forHTTPHeaderField: "Signature-Input"))
-
-        let reply = fetchPlainNetworkReply(for: signedRequest)
-        XCTAssertNotNil(reply)
-        XCTAssertNotNil(getHeader(from: reply, key: "Approov-Token"))
-        XCTAssertNil(getHeader(from: reply, key: "Signature"))
-        XCTAssertNil(getHeader(from: reply, key: "Signature-Input"))
-    }
-
-    /// §5 Message Signature Fail-Closed Boundaries
-    ///
-    /// Required body digest generation is a policy error and must fail closed
-    /// when no repeatable body is available.
     /// No upload task can carry a body digest, whichever shape the body takes. uploadTask supplies the
     /// body as a parameter or a file, never in request.httpBody, which is the only place the signer
     /// looks. So an upload is signed over its method, target and headers, and the body is not covered.
     /// Contrast with a dataTask carrying the same bytes in httpBody, which is covered.
-    @available(iOS 15.0, *)
     func testNoUploadTaskShapeCarriesABodyDigest() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: false)
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
 
         let body = Data("{\"upload\":\"data\"}".utf8)
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
@@ -1059,13 +848,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
                         "CONTROL FAILED: httpBody produced no digest either, so the test proves nothing")
     }
 
-    /// A REQUIRED body digest fails every upload shape closed, all five overloads, asserted on the
-    /// Approov error rather than on the presence of any error. A digest rejection cancels the task, so
-    /// "some error happened" would also be satisfied by a network failure or a pinning rejection and
-    /// would not establish the cause. The real error reaches a completion handler where there is one,
-    /// and the session delegate's didCompleteWithError where there is not; the session stays valid.
-    @available(iOS 15.0, *)
-    func testRequiredBodyDigestFailsEveryUploadShapeClosed() throws {
+    /// A decision to fail stops every upload shape, all five overloads, asserted on the error of the
+    /// package rather than on the presence of any error. The decision cancels the task, so "some error
+    /// happened" would also be satisfied by a network failure. The real error reaches a completion
+    /// handler where there is one, and the session delegate's didCompleteWithError where there is not.
+    func testAStoppedUploadReportsItsErrorForEveryShape() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("{\"upload\":\"file\"}".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -1087,10 +874,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
         for (label, makeTask) in shapes {
             try reinitializeServiceWithTargetHost()
-            let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-                .setUseInstallMessageSigning()
-                .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true)
-            ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
+            ApproovService.setRequestDecider { _ in .fail }
 
             let recorder = CompletionRecordingDelegate()
             let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
@@ -1111,25 +895,18 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             makeTask(session, request, report).resume()
             wait(for: [reported], timeout: 15)
 
-            guard let error = seen as? URLError else {
-                XCTFail("\(label): expected the layer's URLError, got \(String(describing: seen))")
+            guard case .fetchStatusError(_, .success)? = seen as? ApproovError else {
+                XCTFail("\(label): expected the error of the decision, got \(String(describing: seen))")
                 continue
             }
-            XCTAssertTrue(error.localizedDescription.contains("Failed to create required body digest"),
-                          "\(label): wrong cause: \(error.localizedDescription)")
         }
     }
 
-    /// With the digest OPTIONAL a streamed upload proceeds through the real API and is signed, but the
+    /// A streamed upload proceeds through the real API and is signed, but the
     /// signature covers no body. Asserting the signature is present matters as much as asserting the
     /// digest is absent: without it the test would pass on an unsigned upload.
-    @available(iOS 15.0, *)
-    func testUploadFromStreamedRequestWithOptionalDigestIsSignedWithoutBodyCoverage() throws {
+    func testUploadFromStreamedRequestIsSignedWithoutBodyCoverage() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: false)
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
 
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
@@ -1146,7 +923,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         task.resume()
         wait(for: [done], timeout: 15)
 
-        XCTAssertNil(failure, "the streamed upload failed with an optional digest: \(String(describing: failure))")
+        XCTAssertNil(failure, "the streamed upload failed: \(String(describing: failure))")
         let sent = task.currentRequest
         XCTAssertNotNil(sent?.value(forHTTPHeaderField: "Signature"), "the streamed upload was not signed")
         XCTAssertNotNil(sent?.value(forHTTPHeaderField: "Signature-Input"), "no Signature-Input on the streamed upload")
@@ -1154,15 +931,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
                      "a Content-Digest appeared for a body that cannot be read")
     }
 
-    /// uploadTask(with:fromFile:) keeps the body in a file that URLSession reads itself, so the layer
+    /// uploadTask(with:fromFile:) keeps the body in a file that URLSession reads itself, so the package
     /// never sees it either. Signed, but again with no body coverage.
-    @available(iOS 15.0, *)
     func testUploadFromFileIsSignedWithoutBodyCoverage() throws {
         try reinitializeServiceWithTargetHost()
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: false)
-        ApproovService.setServiceMutator(ApproovDefaultMessageSigning().setDefaultFactory(factory))
 
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("{\"upload\":\"file\"}".utf8).write(to: file)
@@ -1182,68 +954,13 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
                      "a Content-Digest appeared for a body held in a file")
     }
 
-    func testRequiredBodyDigestFailureFailsClosed() throws {
-        try reinitializeServiceWithTargetHost()
-
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true)
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "POST"
-
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
-
-        XCTAssertEqual(response.decision, .ShouldFail)
-        // a configuration error of the app's, the layer's URLError
-        guard let message = (response.error as? URLError)?.localizedDescription else {
-            return XCTFail("Expected URLError, got \(String(describing: response.error))")
-        }
-        XCTAssertTrue(message.contains("Failed to create required body digest"), "Unexpected message: \(message)")
-        XCTAssertThrowsError(try ApproovService.signRequest(request))
-    }
-
-    /// §5 Message Signature Fail-Closed Boundaries
-    ///
-    /// Unsupported signing algorithms are developer configuration errors and
-    /// must fail closed instead of being swallowed by the fail-open signing
-    /// fallback.
-    func testUnsupportedSigningAlgorithmFailsClosed() throws {
-        try reinitializeServiceWithTargetHost()
-
-        let factory = ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setAlgorithmOverrideForTesting("unsupported")
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
-
-        var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
-        request.httpMethod = "GET"
-
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
-
-        XCTAssertEqual(response.decision, .ShouldFail)
-        // a configuration error of the app's, the layer's URLError
-        guard let message = (response.error as? URLError)?.localizedDescription else {
-            return XCTFail("Expected URLError, got \(String(describing: response.error))")
-        }
-        XCTAssertTrue(message.contains("Unsupported algorithm identifier"), "Unexpected message: \(message)")
-        XCTAssertThrowsError(try ApproovService.signRequest(request))
-    }
-
     /// §5 Digest Body Application
     ///
     /// The digest body (Content-Digest) for an install message signature is present
-    /// for POST, PUT, and PATCH requests when body digest is configured.
+    /// for POST, PUT, and PATCH requests.
     func testDigestBodyAppendedForPOSTPUTPATCHRequests() throws {
         try reinitializeServiceWithTargetHost()
         
-        let factory = try ApproovDefaultMessageSigning.generateDefaultSignatureParametersFactory()
-            .setUseInstallMessageSigning()
-            .setBodyDigestConfig(ApproovDefaultMessageSigning.DIGEST_SHA256, required: true) // Required enforces body generation
-        let signer = ApproovDefaultMessageSigning().setDefaultFactory(factory)
-        ApproovService.setServiceMutator(signer)
 
         for method in ["POST", "PUT", "PATCH"] {
             var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
@@ -1304,10 +1021,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §6 Empty Secure String Key
     ///
     /// Fetch a secure string using an empty key throws a permanent error.
-    func testFetchSecureStringEmptyKeyRaisesPermanentError() throws {
+    func testFetchSecureStringEmptyKeyRaisesFetchStatusError() throws {
         XCTAssertThrowsError(try ApproovService.fetchSecureString(key: "", newDef: nil)) { error in
-            guard case let ApproovError.permanentError(message) = error else {
-                return XCTFail("Expected permanentError, got \\\(error)")
+            guard case let ApproovError.fetchStatusError(message, _) = error else {
+                return XCTFail("Expected fetchStatusError, got \\\(error)")
             }
             XCTAssertTrue(message.contains("BAD_KEY"), "Expected bad key message")
         }
@@ -1347,7 +1064,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §6 Custom JWT Fetch (disabled)
     ///
     /// Fetching a Custom JWT when the feature is disabled throws a permanent error.
-    func testFetchCustomJWTDisabledRaisesPermanentError() throws {
+    func testFetchCustomJWTDisabledRaisesFetchStatusError() throws {
         try reinitializeService(
             scenarioJSON: scenarioJSON(
                 caseName: uniqueCaseName(prefix: "custom-jwt-disabled"),
@@ -1358,8 +1075,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         )
 
         XCTAssertThrowsError(try ApproovService.fetchCustomJWT(payload: "{\"role\":\"tester\"}")) { error in
-            guard case let ApproovError.permanentError(message) = error else {
-                return XCTFail("Expected permanentError, got \(error)")
+            guard case let ApproovError.fetchStatusError(message, _) = error else {
+                return XCTFail("Expected fetchStatusError, got \(error)")
             }
             XCTAssertEqual(message, "fetchCustomJWT: DISABLED")
         }
@@ -1368,10 +1085,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// §6 Custom JWT Fetch (malformatted JSON)
     ///
     /// Fetching a Custom JWT with a malformatted JSON string throws a permanent error.
-    func testFetchCustomJWTBadPayloadRaisesPermanentError() {
+    func testFetchCustomJWTBadPayloadRaisesFetchStatusError() {
         XCTAssertThrowsError(try ApproovService.fetchCustomJWT(payload: "not-json")) { error in
-            guard case let ApproovError.permanentError(message) = error else {
-                return XCTFail("Expected permanentError, got \(error)")
+            guard case let ApproovError.fetchStatusError(message, _) = error else {
+                return XCTFail("Expected fetchStatusError, got \(error)")
             }
             XCTAssertEqual(message, "fetchCustomJWT: BAD_PAYLOAD")
         }
@@ -1441,9 +1158,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     // MARK: - §8 Version Telemetry & Release Versioning
 
-    /// §8 Versioned Service-Layer Telemetry
+    /// §8 Versioned Package Telemetry
     ///
-    /// Non-empty initialization should report the service layer name together with
+    /// Non-empty initialization should report the package name together with
     /// a concrete x.y.z version to the native SDK user-property (not a bare,
     /// version-less string). The exact version is stamped per release, so this
     /// asserts the format rather than a fixed value.
@@ -1477,7 +1194,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// Runs an upload task through the real API and reports the error it completed with, so a
     /// fail-closed outcome can be asserted at the task level rather than on the request processor.
-    @available(iOS 15.0, *)
     private func uploadTaskFailure(for request: URLRequest, fromFile file: URL? = nil, from data: Data? = nil, streamed: Bool = false) -> Error? {
         let expectation = self.expectation(description: "upload failure")
         var failure: Error?
@@ -1602,11 +1318,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     private func reinitializeService(scenarioJSON: String? = nil, comment: String? = nil) throws {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         // a fresh SDK, which also reads the options of an options: comment
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         if let scenarioJSON {
-            MiniSDKAttesterProxyController.loadScenarioJSON(scenarioJSON)
+            MockSDKAttesterProxyController.loadScenarioJSON(scenarioJSON)
         }
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
@@ -1614,7 +1330,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     }
 
     private func setDirective(_ json: String) {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(json)
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(json)
     }
 
     private func uniqueCaseName(prefix: String) -> String {
@@ -1713,7 +1429,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// was supplied, from the inherited `configuration`. ApproovURLSession never initialises its
     /// URLSession base, so that configuration carried none of the caller's headers, timeouts,
     /// cookie storage or cache. Each method must send the request with the session's configuration.
-    @available(iOS 15.0, *)
     func testAsyncMethodsWithDelegateUseTheSessionConfiguration() async throws {
         try reinitializeServiceWithTargetHost()
         let marker = "async-delegate-config-marker"
@@ -1762,7 +1477,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// A delegate passed to an async convenience method must be released once the request
     /// completes. Previously the per-call URLSession was never invalidated, and a URLSession
     /// retains its delegate until it is, so every such call leaked the session and the delegate.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithDelegateReleasesTheDelegate() async throws {
         let session = ApproovURLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
@@ -1786,10 +1500,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// whenever the task delegate implements urlSession(_:didReceive:completionHandler:). A delegate
     /// passed to an async convenience method must still be subject to Approov pinning: this one
     /// accepts any certificate, and the request must still fail on a pin mismatch.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithDelegateStillEnforcesPinning() async throws {
         try reinitializeServiceWithTargetHost()
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         let session = ApproovURLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
@@ -1805,7 +1518,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// Async methods wrap challenge delegates, so the classic-task guard must permit them.
     /// This positive path complements the forced pin-mismatch test above.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithSessionLevelChallengeDelegateStillRuns() async throws {
         try reinitializeServiceWithTargetHost()
         let session = ApproovURLSession(configuration: .ephemeral)
@@ -1821,10 +1533,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// A wrapped async delegate can answer a client-certificate challenge through its session-level
     /// callback. A synthetic challenge isolates forwarding from certificate and server configuration.
-    @available(iOS 15.0, *)
     func testAsyncTaskDelegateForwardsClientCertificateChallenge() throws {
         let caller = SessionLevelChallengeDelegate()
-        let wrapper = PinningTaskDelegate(wrapping: caller)
+        let wrapper = PinningTaskDelegate(wrapping: caller, session: ApproovURLSession(configuration: .ephemeral))
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let host = try XCTUnwrap(URL(string: targetURLString)?.host)
@@ -1851,10 +1562,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// task methods hand back a task whose delegate the caller can still set, so the task must be
     /// rejected rather than allowed to run unpinned. Without the guard this request returns 200 with
     /// the pin check forced to fail.
-    @available(iOS 15.0, *)
     func testClassicTaskWithSessionLevelChallengeDelegateIsRejected() throws {
         try reinitializeServiceWithTargetHost()
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         let session = ApproovURLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
@@ -1876,7 +1586,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// The guard must not reject a delegate that only implements the task-level challenge callback:
     /// it cannot see a server-trust challenge, and rejecting it would break mutual TLS callers.
-    @available(iOS 15.0, *)
     func testClassicTaskWithTaskLevelOnlyChallengeDelegateStillRuns() throws {
         try reinitializeServiceWithTargetHost()
         let session = ApproovURLSession(configuration: .ephemeral)
@@ -1902,7 +1611,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// Callbacks the task delegate does not implement are delivered to the delegate the session
     /// was created with, as they are for URLSession.data(for:delegate:). Previously the per-call
     /// session replaced the session delegate entirely.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithDelegateFallsBackToTheSessionDelegate() async throws {
         let sessionDelegate = MetricsRecordingDelegate()
         let sessionMetrics = expectation(description: "session delegate received metrics")
@@ -1917,7 +1625,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     /// Callbacks the task delegate does implement are delivered to it rather than to the
     /// session delegate.
-    @available(iOS 15.0, *)
     func testAsyncMethodWithDelegateDeliversCallbacksToTheTaskDelegate() async throws {
         let sessionDelegate = MetricsRecordingDelegate()
         let sessionMetrics = expectation(description: "session delegate received metrics")
@@ -1955,7 +1662,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// URLSession deletes a download's temporary file when the task's completion handler returns, so the async
     /// download methods must hand the caller a file it owns, as URLSession.download(for:) does. URLSession.shared
     /// is the control: if the control ever fails, the test is wrong rather than the library.
-    @available(iOS 15.0, *)
     func testAsyncDownloadMethodsHandTheFileToTheCaller() async throws {
         try reinitializeServiceWithTargetHost()
         let session = ApproovURLSession(configuration: .ephemeral)
@@ -1993,18 +1699,6 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
 
     private func sha256Base64(_ value: String) -> String {
         Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
-    }
-
-    private func assertDecision(_ decision: ApproovFetchDecision, is expected: ApproovFetchDecision, file: StaticString = #filePath, line: UInt = #line) {
-        switch (decision, expected) {
-        case (.ShouldProceed, .ShouldProceed),
-             (.ShouldRetry, .ShouldRetry),
-             (.ShouldFail, .ShouldFail),
-             (.ShouldIgnore, .ShouldIgnore):
-            return
-        default:
-            XCTFail("Expected decision \(expected), got \(decision)", file: file, line: line)
-        }
     }
 }
 

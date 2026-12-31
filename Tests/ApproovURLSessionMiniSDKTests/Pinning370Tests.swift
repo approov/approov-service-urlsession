@@ -17,11 +17,11 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// Pinning of the app's API domains against the echo worker. Pins are looked up per host without
 /// regard to case or a trailing dot; a listed host with no pins and no Managed Trust Roots connects on
-/// OS trust with one warning; pins that cannot be read fail the connection closed; a refused connection
+/// OS trust with one warning; pins that cannot be read leave the connection on OS trust; a refused connection
 /// reports NSURLErrorServerCertificateUntrusted, not a cancellation.
 final class Pinning370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
@@ -34,7 +34,7 @@ final class Pinning370Tests: XCTestCase {
         try super.setUpWithError()
         targetURL = try XCTUnwrap(URL(string: try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])))
         host = try XCTUnwrap(targetURL.host)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.warning)
         ApproovService.logSink = { [weak self] level, line in
@@ -46,15 +46,15 @@ final class Pinning370Tests: XCTestCase {
     override func tearDown() {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
 
     private func initialize(pins: String? = nil) throws {
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         if let pins {
-            MiniSDKAttesterProxyController.loadScenarioJSON(
+            MockSDKAttesterProxyController.loadScenarioJSON(
                 "{\"activeCase\": \"pins\", \"cases\": {\"pins\": {\"protectedDomains\": [\"\(host!)\"], " +
                 "\"pins\": {\"public-key-sha256\": \(pins)}}}}")
         }
@@ -82,7 +82,7 @@ final class Pinning370Tests: XCTestCase {
 
     func testARefusedConnectionIsAnUntrustedCertificate() throws {
         try initialize()
-        MiniSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
+        MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         let error = send() as NSError?
         XCTAssertEqual(error?.domain, NSURLErrorDomain)
         XCTAssertEqual(error?.code, NSURLErrorServerCertificateUntrusted, "\(String(describing: error))")
@@ -103,10 +103,9 @@ final class Pinning370Tests: XCTestCase {
         XCTAssertEqual(warningCount(naming: host), 1, "\(warnings)")
     }
 
-    func testPinsThatCannotBeReadFailClosed() throws {
+    func testPinsThatCannotBeReadConnectOnOSTrust() throws {
         try initialize()
-        MiniSDKAttesterProxyController.setPinsUnavailable(true)
-        let error = send() as NSError?
-        XCTAssertEqual(error?.code, NSURLErrorServerCertificateUntrusted, "\(String(describing: error))")
+        MockSDKAttesterProxyController.setPinsUnavailable(true)
+        XCTAssertNil(send())
     }
 }

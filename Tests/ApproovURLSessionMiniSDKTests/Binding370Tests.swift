@@ -17,9 +17,9 @@
 import XCTest
 import Foundation
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
-/// Token binding. The SDK holds one binding value for the process, so the layer sets the value of the
+/// Token binding. The SDK holds one binding value for the process, so the package sets the value of the
 /// binding header and fetches the token as one step, and each token carries the value of its own
 /// request. Requests without the binding header do not wait for that step.
 final class Binding370Tests: XCTestCase {
@@ -28,8 +28,8 @@ final class Binding370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.off)
         try ApproovService.initialize(config: testAccountID, comment: nil)
@@ -37,7 +37,7 @@ final class Binding370Tests: XCTestCase {
     }
 
     override func tearDown() {
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
@@ -58,7 +58,7 @@ final class Binding370Tests: XCTestCase {
 
     // the pay claim the SDK makes from a binding value: base64(SHA-256(UTF-8 value))
     private func pay(_ value: String) -> String {
-        return ApproovDefaultMessageSigning.sha256(data: Data(value.utf8)).base64EncodedString()
+        return ApproovMessageSigning.sha256(data: Data(value.utf8)).base64EncodedString()
     }
 
     private func bound(_ value: String, header: String = "Authorization") throws -> URLRequest {
@@ -76,7 +76,7 @@ final class Binding370Tests: XCTestCase {
             var tokens = [String?](repeating: nil, count: count)
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: count) { index in
-                let response = ApproovService.updateRequestWithApproov(request: requests[index], sessionConfig: nil)
+                let response = processed(requests[index], sessionConfig: nil)
                 let token = response.request.value(forHTTPHeaderField: "Approov-Token")
                 lock.lock()
                 tokens[index] = token
@@ -96,10 +96,10 @@ final class Binding370Tests: XCTestCase {
 
     func testTheBindingHeaderIsFoundWithoutRegardToCase() throws {
         ApproovService.setBindingHeader(header: "authorization")
-        let response = ApproovService.updateRequestWithApproov(request: try bound("Bearer mixed-case"), sessionConfig: nil)
+        let response = processed(try bound("Bearer mixed-case"), sessionConfig: nil)
         let token = try XCTUnwrap(response.request.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertEqual(claims(token)?["pay"] as? String, pay("Bearer mixed-case"))
-        XCTAssertEqual(MiniSDKAttesterProxyController.callLog().filter { $0.hasPrefix("setDataHashInToken:") },
+        XCTAssertEqual(MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("setDataHashInToken:") },
                        ["setDataHashInToken:Bearer mixed-case"])
     }
 
@@ -108,9 +108,20 @@ final class Binding370Tests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpAdditionalHeaders = ["x-session-binding": "session-value"]
         let request = URLRequest(url: try XCTUnwrap(URL(string: base + "/binding")))
-        let response = ApproovService.updateRequestWithApproov(request: request, sessionConfig: configuration)
+        let response = processed(request, sessionConfig: configuration)
         let token = try XCTUnwrap(response.request.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertEqual(claims(token)?["pay"] as? String, pay("session-value"))
+    }
+
+    func testTheBindingHeaderOfTheRequestCountsBeforeOneOfTheSessionInAnyCase() throws {
+        ApproovService.setBindingHeader(header: "X-Bind")
+        for (sessionName, requestName) in [("X-Bind", "x-bind"), ("x-bind", "X-Bind"), ("X-BIND", "x-bind")] {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpAdditionalHeaders = [sessionName: "session"]
+            let sent = try ApproovService.signRequest(try bound("request", header: requestName), sessionConfig: configuration)
+            let token = try XCTUnwrap(sent.value(forHTTPHeaderField: "Approov-Token"))
+            XCTAssertEqual(claims(token)?["pay"] as? String, pay("request"), sessionName)
+        }
     }
 
     func testOnlyARequestWithTheBindingHeaderWaitsForTheBindingStep() throws {
@@ -129,11 +140,11 @@ final class Binding370Tests: XCTestCase {
         var boundFinished = false
         let state = NSLock()
         DispatchQueue.global().async {
-            _ = ApproovService.updateRequestWithApproov(request: unboundRequest, sessionConfig: nil)
+            _ = processed(unboundRequest, sessionConfig: nil)
             unbound.fulfill()
         }
         DispatchQueue.global().async {
-            _ = ApproovService.updateRequestWithApproov(request: boundRequest, sessionConfig: nil)
+            _ = processed(boundRequest, sessionConfig: nil)
             state.lock()
             boundFinished = true
             state.unlock()
@@ -147,5 +158,15 @@ final class Binding370Tests: XCTestCase {
         ApproovService.bindingLock.unlock()
         held = false
         wait(for: [boundDone], timeout: 10)
+    }
+
+    func testACancelledRequestSetsNoBindingAndFetchesNoToken() throws {
+        let request = try bound("Bearer cancelled")
+        MockSDKAttesterProxyController.clearCallLog()
+        let result = processed(request, sessionConfig: nil, isCancelled: { true })
+        XCTAssertEqual((result.error as? URLError)?.code, .cancelled)
+        let calls = MockSDKAttesterProxyController.callLog()
+        XCTAssertFalse(calls.contains { $0.hasPrefix("setDataHashInToken:") })
+        XCTAssertFalse(calls.contains { $0.hasPrefix("fetchApproovTokenAndWait:") })
     }
 }

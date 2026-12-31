@@ -18,13 +18,12 @@ import XCTest
 import Foundation
 import Approov
 @testable import ApproovURLSessionPackage
-import MiniSDKTestSupport
+import MockSDKTestSupport
 
 /// How a request is classified from its token fetch and the pin set, and what it then carries. A
-/// failure for a host that is not listed goes out untouched under the standard mutators. Secure
-/// strings go only to a protected channel (SUCCESS or UNPROTECTED_URL, over https); a failed fetch
-/// writes its status into the placeholder; a value the stack cannot carry keeps the placeholder with a
-/// warning; every query occurrence is looked up on its own and nothing else in the URL changes.
+/// failure for a host that is not listed goes out untouched. Secure strings go only to a protected
+/// channel (SUCCESS or UNPROTECTED_URL, over https), and a value that cannot be carried keeps the
+/// placeholder with a warning.
 final class Classification370Tests: XCTestCase {
     private let validInitialConfig = testAccountID
     private var base: String!
@@ -34,8 +33,8 @@ final class Classification370Tests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
-        MiniSDKAttesterProxyController.reset()
-        MiniSDKAttesterProxyController.resetSdkForTesting()
+        MockSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.resetSdkForTesting()
         ApproovService.resetForTesting()
         ApproovService.setLoggingLevel(.warning)
         try ApproovService.initialize(config: validInitialConfig, comment: nil)
@@ -48,14 +47,13 @@ final class Classification370Tests: XCTestCase {
     override func tearDown() {
         ApproovService.logSink = nil
         ApproovService.setLoggingLevel(.info)
-        ApproovService.setServiceMutator(nil)
-        MiniSDKAttesterProxyController.reset()
+        MockSDKAttesterProxyController.reset()
         ApproovService.resetForTesting()
         super.tearDown()
     }
 
     private func nextToken(_ status: String) {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"\(status)\", \"token\": \"\"}}")
     }
 
@@ -63,9 +61,9 @@ final class Classification370Tests: XCTestCase {
         _ = try ApproovService.fetchSecureString(key: key, newDef: value)
     }
 
-    private func update(_ request: URLRequest) -> ApproovUpdateResponse {
-        MiniSDKAttesterProxyController.clearCallLog()
-        return ApproovService.updateRequestWithApproov(request: request, sessionConfig: nil)
+    private func update(_ request: URLRequest) -> ProcessedRequest {
+        MockSDKAttesterProxyController.clearCallLog()
+        return processed(request, sessionConfig: nil)
     }
 
     private func request(_ url: String, header: String? = nil, value: String? = nil) throws -> URLRequest {
@@ -75,7 +73,7 @@ final class Classification370Tests: XCTestCase {
     }
 
     private func secureStringFetches() -> [String] {
-        return MiniSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchSecureStringAndWait:") }
+        return MockSDKAttesterProxyController.callLog().filter { $0.hasPrefix("fetchSecureStringAndWait:") }
     }
 
     private func warned(_ text: String) -> Bool {
@@ -87,35 +85,17 @@ final class Classification370Tests: XCTestCase {
 
     func testAFailureForAnUnlistedHostGoesOutUntouched() throws {
         let original = try request("https://unlisted.example.com/a")
-        for mutator in [ApproovCloseFailureMutator.CLOSE_FAILURE, ApproovAlwaysProceedMutator.ALWAYS_PROCEED] as [ApproovServiceMutator] {
-            ApproovService.setServiceMutator(mutator)
-            nextToken("NO_NETWORK")
-            let response = update(original)
-            XCTAssertEqual(response.decision, .ShouldProceed, String(describing: mutator))
-            XCTAssertNil(response.request.value(forHTTPHeaderField: "Approov-Token"), String(describing: mutator))
-            XCTAssertEqual(response.request, original)
-        }
-    }
-
-    func testACustomMutatorMayAbortAnUnlistedHost() throws {
-        final class OwnHostsOnly: ApproovServiceMutator {
-            func handleInterceptorFetchTokenResult(_ approovResults: ApproovTokenFetchResult, url: String) throws -> Bool {
-                if approovResults.status == .noNetwork { throw URLError(.notConnectedToInternet) }
-                return true
-            }
-        }
-        ApproovService.setServiceMutator(OwnHostsOnly())
         nextToken("NO_NETWORK")
-        let response = update(try request("https://unlisted.example.com/a"))
-        XCTAssertEqual(response.decision, .ShouldFail)
-        XCTAssertEqual((response.error as? URLError)?.code, .notConnectedToInternet)
+        let response = update(original)
+        XCTAssertNil(response.error)
+        XCTAssertEqual(response.request, original)
     }
 
     func testEveryHostIsUnlistedWhileThePinsCannotBeRead() throws {
-        MiniSDKAttesterProxyController.setPinsUnavailable(true)
+        MockSDKAttesterProxyController.setPinsUnavailable(true)
         nextToken("NO_NETWORK")
         let response = update(try request(base + "/a"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
+        XCTAssertNil(response.error)
         XCTAssertNil(response.request.value(forHTTPHeaderField: "Approov-Token"))
     }
 
@@ -123,18 +103,17 @@ final class Classification370Tests: XCTestCase {
         let host = try XCTUnwrap(URL(string: base)?.host)
         nextToken("NO_NETWORK")
         let response = update(try request("https://" + host.uppercased() + "./a"))
-        XCTAssertEqual(response.decision, .ShouldRetry, "a listed host is decided by the mutator")
+        XCTAssertEqual(response.request.value(forHTTPHeaderField: "Approov-Status"), "NO_NETWORK")
     }
 
     // MARK: protected channels
 
     func testAFailureCarriesNoSecureString() throws {
-        ApproovService.setServiceMutator(.ALWAYS_PROCEED)
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
-        nextToken("REJECTED")
+        nextToken("INTERNAL_ERROR")
         let response = update(try request(base + "/a", header: "Api-Key", value: "api-key"))
         XCTAssertEqual(response.request.value(forHTTPHeaderField: "Api-Key"), "api-key", "no status for no fetch")
-        XCTAssertEqual(response.request.value(forHTTPHeaderField: "Approov-Token"), "")
+        XCTAssertNil(response.request.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertEqual(secureStringFetches(), [])
     }
 
@@ -143,17 +122,16 @@ final class Classification370Tests: XCTestCase {
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
         nextToken("UNPROTECTED_URL")
         let response = update(try request(base + "/a", header: "Api-Key", value: "own-key"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
+        XCTAssertNil(response.error)
         XCTAssertEqual(response.request.value(forHTTPHeaderField: "Api-Key"), "secret-value")
         XCTAssertNil(response.request.value(forHTTPHeaderField: "Approov-Token"))
     }
 
     func testCleartextGetsNoSecureStringAndAWarning() throws {
-        ApproovService.setServiceMutator(.ALWAYS_PROCEED)
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
         let cleartext = base.replacingOccurrences(of: "https://", with: "http://") + "/a"
         let response = update(try request(cleartext, header: "Api-Key", value: "api-key"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
+        XCTAssertNil(response.error)
         XCTAssertEqual(response.request.value(forHTTPHeaderField: "Api-Key"), "api-key")
         XCTAssertEqual(secureStringFetches(), [])
         XCTAssertTrue(warned("Api-Key"), "no warning: \(warnings)")
@@ -161,34 +139,13 @@ final class Classification370Tests: XCTestCase {
 
     // MARK: secure string outcomes
 
-    func testAFailedFetchWritesItsStatusAfterThePrefix() throws {
-        ApproovService.addSubstitutionHeader(header: "Authorization", prefix: "Bearer ")
-        var recorded: [String] = ["unset"]
-        final class Recorder: ApproovServiceMutator {
-            var onChanges: (([String]) -> Void)?
-            func handleInterceptorProcessedRequest(_ request: URLRequest, changes: ApproovRequestMutations) throws -> URLRequest {
-                onChanges?(changes.getSubstitutionHeaderKeys())
-                return request
-            }
-        }
-        let recorder = Recorder()
-        recorder.onChanges = { recorded = $0 }
-        ApproovService.setServiceMutator(recorder)
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
-            "{\"operation\": \"fetchSecureString\", \"response\": {\"status\": \"REJECTED\"}}")
-        let response = update(try request(base + "/a", header: "Authorization", value: "Bearer some-key"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
-        XCTAssertEqual(response.request.value(forHTTPHeaderField: "Authorization"), "Bearer REJECTED")
-        XCTAssertEqual(recorded, [], "a written status is not a substitution")
-    }
-
     func testAValueThatIsNotAKeyIsLeftUntouched() throws {
         // an app that sends its own user token on a header it also uses for a secure string, as in 3.5.x
         ApproovService.addSubstitutionHeader(header: "Authorization", prefix: "Bearer ")
         ApproovService.addSubstitutionQueryParam(key: "k")
         let response = update(try request(base + "/a?k=not-a-key", header: "Authorization",
                                           value: "Bearer user-session-token"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
+        XCTAssertNil(response.error)
         XCTAssertEqual(response.request.value(forHTTPHeaderField: "Authorization"), "Bearer user-session-token")
         XCTAssertEqual(response.request.url?.absoluteString, base + "/a?k=not-a-key")
     }
@@ -197,18 +154,10 @@ final class Classification370Tests: XCTestCase {
         try define("own-key", "line\r\nbreak")
         ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
         let response = update(try request(base + "/a", header: "Api-Key", value: "own-key"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
+        XCTAssertNil(response.error)
         XCTAssertEqual(response.request.value(forHTTPHeaderField: "Api-Key"), "own-key")
         XCTAssertTrue(warned("Api-Key"), "no warning: \(warnings)")
         XCTAssertFalse(warnings.contains { $0.contains("break") }, "the value was logged")
-    }
-
-    func testEveryQueryOccurrenceHasItsOwnOutcome() throws {
-        try define("key1", "s3cret+1")
-        ApproovService.addSubstitutionQueryParam(key: "k")
-        let response = update(try request(base + "/a?z=%2F&k=key1&other=1&k=missing#frag"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
-        XCTAssertEqual(response.request.url?.absoluteString, base + "/a?z=%2F&k=s3cret+1&other=1&k=missing#frag")
     }
 
     func testAQueryKeyIsALiteralNotAPattern() throws {
@@ -216,7 +165,7 @@ final class Classification370Tests: XCTestCase {
         ApproovService.addSubstitutionQueryParam(key: "a(")
         ApproovService.addSubstitutionQueryParam(key: "k.y")
         let response = update(try request(base + "/a?kxy=key-a&a(=key-a"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
+        XCTAssertNil(response.error)
         XCTAssertEqual(response.request.url?.absoluteString, base + "/a?kxy=key-a&a(=value-a")
     }
 
@@ -224,16 +173,16 @@ final class Classification370Tests: XCTestCase {
         try define("key1", "a&b=c")
         ApproovService.addSubstitutionQueryParam(key: "k")
         let response = update(try request(base + "/a?k=key1"))
-        XCTAssertEqual(response.decision, .ShouldProceed)
+        XCTAssertNil(response.error)
         XCTAssertEqual(response.request.url?.absoluteString, base + "/a?k=key1")
         XCTAssertTrue(warned("k"), "no warning: \(warnings)")
     }
 
     func testATokenAHeaderCannotCarryIsAnSDKProblem() throws {
-        MiniSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"SUCCESS\", \"token\": \"bad\\r\\ntoken\"}}")
         let response = update(try request(base + "/a"))
-        XCTAssertEqual(response.decision, .ShouldFail)
+        XCTAssertNotNil(response.error)
         let message = (response.error as? URLError)?.localizedDescription ?? ""
         XCTAssertTrue(message.contains("Approov-Token") && message.contains("SDK token"), message)
         XCTAssertFalse(message.contains("bad"), "the value was quoted")
