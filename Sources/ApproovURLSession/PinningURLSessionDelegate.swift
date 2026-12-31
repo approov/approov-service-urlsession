@@ -308,9 +308,9 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             forwardRedirect(session, task: task, response: response, request: request, completionHandler: completionHandler)
             return
         }
-        // the request of a resumed download has no record, and its target gets no protection
-        if PinningURLSessionDelegate.isResumedDownload(task) {
-            forwardRedirect(session, task: task, response: response, request: ApproovService.removingAddedHeaders(request),
+        // the target of a resumed download gets no protection
+        if let names = PinningURLSessionDelegate.resumedHeaderNames(of: task) {
+            forwardRedirect(session, task: task, response: response, request: ApproovService.removingAddedHeaders(request, names: names),
                             completionHandler: completionHandler)
             return
         }
@@ -750,21 +750,23 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     // key for the refused connections of a session, which its tasks have too
     private static var refusalsKey: UInt8 = 0
 
-    // key for the mark on a download from resume data
+    // key for the header names on a download from resume data
     private static var resumedKey: UInt8 = 0
 
     /**
-     * Marks a download from resume data. That data keeps the headers of the request, but not the record of
-     * what the package added.
+     * Marks a download from resume data with the names of the headers that the package set on its request. That
+     * data keeps the record of the request, so the names are those of the time when the package protected it.
      *
      * @param task is the task that resumes the download
      */
     static func noteResumedDownload(_ task: URLSessionTask) {
-        objc_setAssociatedObject(ApproovSessionTaskObserver.observableTask(for: task) ?? task, &resumedKey, true, .OBJC_ASSOCIATION_RETAIN)
+        let names = [task.originalRequest, task.currentRequest].flatMap { ApproovService.protectedHeaderNames(of: $0) }
+        objc_setAssociatedObject(ApproovSessionTaskObserver.observableTask(for: task) ?? task, &resumedKey, names, .OBJC_ASSOCIATION_RETAIN)
     }
 
-    private static func isResumedDownload(_ task: URLSessionTask) -> Bool {
-        return objc_getAssociatedObject(task, &resumedKey) != nil
+    // the names from noteResumedDownload, or nil if the task is not a download from resume data
+    private static func resumedHeaderNames(of task: URLSessionTask) -> [String]? {
+        return objc_getAssociatedObject(task, &resumedKey) as? [String]
     }
 
     // gets the refused connections of a session; the caller holds verdictLock

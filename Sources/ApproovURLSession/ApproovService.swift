@@ -1013,16 +1013,28 @@ public class ApproovService {
     }
 
     /**
-     * Removes each header that the package can add, found by its name, from a request that has no protection
-     * record. These are the token, trace and status headers, the signature headers and the substitution headers.
+     * Gets the names of the headers that the package set on a request, from its protection record.
      *
      * @param request is the request
-     * @return the request without these headers
+     * @return the names, or none if the package did not change the request
      */
-    static func removingAddedHeaders(_ request: URLRequest) -> URLRequest {
-        var stripped = request
+    static func protectedHeaderNames(of request: URLRequest?) -> [String] {
+        return (protectionRecord(of: request)?["headers"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+    }
+
+    /**
+     * Removes each header that the package can add, and each one that it set before, from the request for the
+     * target of a resumed download. The headers are found by name. The package can add the token, trace and
+     * status headers, the signature headers and the substitution headers.
+     *
+     * @param request is the request
+     * @param added are the names of the headers that the package set when it protected the download
+     * @return the request without these headers and without a protection record
+     */
+    static func removingAddedHeaders(_ request: URLRequest, names added: [String]) -> URLRequest {
+        var stripped = settingProtection(nil, on: request)
         let names = [getTokenHeader(), getTraceIDHeader(), getStatusHeader(), "Signature", "Signature-Input", "Content-Digest"]
-        for name in names.compactMap({ $0 }) + getSubstitutionHeaders().keys {
+        for name in names.compactMap({ $0 }) + getSubstitutionHeaders().keys + added {
             stripped.setValue(nil, forHTTPHeaderField: name)
         }
         return stripped

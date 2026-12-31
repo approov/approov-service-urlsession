@@ -173,6 +173,28 @@ final class ResumedDownload400Tests: XCTestCase {
     private func resumeData() throws -> Data {
         var request = URLRequest(url: try XCTUnwrap(URL(string: "http://localhost:\(port)/file")))
         for name in added + ["X-App"] { request.setValue("value", forHTTPHeaderField: name) }
+        return try resumeData(of: request, in: session)
+    }
+
+    // resume data of a download of a request that the package protected
+    private func protectedResumeData() throws -> Data {
+        _ = try ApproovService.fetchSecureString(key: "own-key", newDef: "secret-value")
+        let base = try XCTUnwrap(ProcessInfo.processInfo.environment["TESTING_REPLY_URL"])
+        var request = URLRequest(url: try XCTUnwrap(URL(string: base)))
+        request.setValue("own-key", forHTTPHeaderField: "Api-Key")
+        request.setValue("value", forHTTPHeaderField: "X-App")
+        request = try ApproovService.process(request, sessionConfig: nil)
+        XCTAssertNotNil(request.value(forHTTPHeaderField: "App-Token"))
+        XCTAssertNotNil(request.value(forHTTPHeaderField: "App-Status"))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Api-Key"), "secret-value")
+        // the server on this machine has no TLS, so a session without the package sends the request to it
+        request.url = URL(string: "http://localhost:\(port)/file")
+        let plain = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        defer { plain.finishTasksAndInvalidate() }
+        return try resumeData(of: request, in: plain)
+    }
+
+    private func resumeData(of request: URLRequest, in session: URLSession) throws -> Data {
         let hasData = expectation(description: "data")
         hasData.assertForOverFulfill = false
         delegate.onData = { hasData.fulfill() }
@@ -233,6 +255,44 @@ final class ResumedDownload400Tests: XCTestCase {
                 }
                 // the delegate of the app gets the same request
                 XCTAssertEqual(delegate.redirects.count, locations.count, name)
+                for request in delegate.redirects {
+                    for header in added { XCTAssertNil(request.value(forHTTPHeaderField: header), "\(name): \(header)") }
+                }
+            }
+        }
+    }
+
+    @available(*, deprecated)
+    func testTheTargetGetsNoHeaderOfThePackageAfterTheAppChangesTheNames() throws {
+        for isRestarted in [false, true] {
+            for hasHandler in [false, true] {
+                let name = "restarted: \(isRestarted), handler: \(hasHandler)"
+                ApproovService.setTokenHeader(header: "App-Token", prefix: nil)
+                ApproovService.setTraceIDHeader(header: "App-Trace")
+                ApproovService.setStatusHeader(header: "App-Status")
+                ApproovService.addSubstitutionHeader(header: "Api-Key", prefix: nil)
+                let data = try protectedResumeData()
+                if isRestarted {
+                    ApproovService.resetForTesting()
+                    MockSDKAttesterProxyController.resetSdkForTesting()
+                    try ApproovService.initialize(config: testAccountID, comment: nil)
+                }
+                ApproovService.setTokenHeader(header: "New-Token", prefix: nil)
+                ApproovService.setTraceIDHeader(header: nil)
+                ApproovService.setStatusHeader(header: nil)
+                ApproovService.removeSubstitutionHeader(header: "Api-Key")
+                server.redirect(to: ["http://127.0.0.1:\(port)/1", "http://localhost:\(port)/2"])
+                delegate.redirects = []
+                XCTAssertNil(resume(data, in: session, hasHandler: hasHandler), name)
+                let received = server.received
+                XCTAssertEqual(received.count, 3, name)
+                XCTAssertNotNil(received.first?["app-token"], name)
+                for target in received.dropFirst() {
+                    for header in added { XCTAssertNil(target[header.lowercased()], "\(name): \(header)") }
+                    XCTAssertEqual(target["x-app"], "value", name)
+                    XCTAssertNotNil(target["range"], name)
+                }
+                XCTAssertEqual(delegate.redirects.count, 2, name)
                 for request in delegate.redirects {
                     for header in added { XCTAssertNil(request.value(forHTTPHeaderField: header), "\(name): \(header)") }
                 }
