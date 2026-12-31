@@ -70,12 +70,9 @@ final class RequestDecider400Tests: XCTestCase {
     }
 
     // the message and status of the error a stopped request fails with
-    private func stopped(_ error: Error?) -> (kind: String, message: String, status: ApproovTokenFetchStatus)? {
-        switch error as? ApproovError {
-        case let .networkingError(message, status)?: return ("networking", message, status)
-        case let .fetchStatusError(message, status)?: return ("fetchStatus", message, status)
-        default: return nil
-        }
+    private func stopped(_ error: Error?) -> (code: URLError.Code, message: String, status: String)? {
+        guard let error = error as? URLError, let status = error.userInfo["status"] as? String else { return nil }
+        return (error.code, error.localizedDescription, status)
     }
 
     // MARK: the outcome
@@ -167,17 +164,17 @@ final class RequestDecider400Tests: XCTestCase {
     func testAStoppedRequestFailsWithItsTokenFetchStatus() throws {
         let host = try XCTUnwrap(URL(string: base)?.host)
         _ = record(.fail)
-        let expected: [(String, String, ApproovTokenFetchStatus)] = [
-            ("NO_NETWORK", "networking", .noNetwork), ("POOR_NETWORK", "networking", .poorNetwork),
-            ("UNTRUSTED_NETWORK", "networking", .untrustedNetwork), ("SUCCESS", "fetchStatus", .success),
-            ("UNPROTECTED_URL", "fetchStatus", .unprotectedURL), ("INTERNAL_ERROR", "fetchStatus", .internalError),
+        let expected: [(String, URLError.Code)] = [
+            ("NO_NETWORK", .networkConnectionLost), ("POOR_NETWORK", .networkConnectionLost),
+            ("UNTRUSTED_NETWORK", .networkConnectionLost), ("SUCCESS", .unknown),
+            ("UNPROTECTED_URL", .unknown), ("INTERNAL_ERROR", .unknown),
         ]
-        for (name, kind, status) in expected {
+        for (name, code) in expected {
             nextToken(name)
             XCTAssertThrowsError(try ApproovService.signRequest(try request(base + "/path?q=1"))) { error in
                 let found = stopped(error)
-                XCTAssertEqual(found?.kind, kind, name)
-                XCTAssertEqual(found?.status, status, name)
+                XCTAssertEqual(found?.code, code, name)
+                XCTAssertEqual(found?.status, name)
                 XCTAssertEqual(found?.message, "Approov request decision of the app stopped the request to \(host): \(name)")
             }
         }
@@ -187,7 +184,7 @@ final class RequestDecider400Tests: XCTestCase {
         _ = record(.fail)
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var failure: Error?
@@ -202,7 +199,7 @@ final class RequestDecider400Tests: XCTestCase {
         wait(for: [done], timeout: 20)
         XCTAssertNil(body)
         XCTAssertTrue(onQueue)
-        XCTAssertEqual(stopped(failure)?.status, .success, "\(String(describing: failure))")
+        XCTAssertEqual(stopped(failure)?.status, "SUCCESS", "\(String(describing: failure))")
     }
 
     func testARequestCancelledWhileTheAppDecidesStops() throws {
@@ -216,7 +213,7 @@ final class RequestDecider400Tests: XCTestCase {
 
     func testItIsCalledForTheFirstRequestAndForEachRedirect() throws {
         let outcomes = record()
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         var components = try XCTUnwrap(URLComponents(string: base + "/redirect-to"))
         components.queryItems = [URLQueryItem(name: "url", value: base + "/after"), URLQueryItem(name: "status", value: "302")]
@@ -235,7 +232,7 @@ final class RequestDecider400Tests: XCTestCase {
             ApproovService.setRequestDecider { _ in .fail }
             return .proceed
         }
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         var components = try XCTUnwrap(URLComponents(string: base + "/redirect-to"))
         components.queryItems = [URLQueryItem(name: "url", value: base + "/after"), URLQueryItem(name: "status", value: "302")]
@@ -246,22 +243,22 @@ final class RequestDecider400Tests: XCTestCase {
             done.fulfill()
         }.resume()
         wait(for: [done], timeout: 20)
-        XCTAssertEqual(stopped(failure)?.kind, "fetchStatus", "\(String(describing: failure))")
+        XCTAssertEqual(stopped(failure)?.code, .unknown, "\(String(describing: failure))")
     }
 
     func testItIsCalledForThePublisher() throws {
         let outcomes = record(.fail)
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "publisher")
         var error: Error?
-        let subscription = session.dataTaskPublisherWithApproov(for: try request(base + "/a")).sink(receiveCompletion: {
+        let subscription = session.dataTaskPublisher(for: try request(base + "/a")).sink(receiveCompletion: {
             if case let .failure(failure) = $0 { error = failure }
             done.fulfill()
         }, receiveValue: { _ in })
         wait(for: [done], timeout: 20)
         subscription.cancel()
         XCTAssertEqual(outcomes.all.count, 1)
-        XCTAssertEqual(stopped(error)?.status, .success)
+        XCTAssertEqual(stopped(error)?.status, "SUCCESS")
     }
 }

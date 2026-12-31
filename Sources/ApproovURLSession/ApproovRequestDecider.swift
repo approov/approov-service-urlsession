@@ -20,7 +20,7 @@ import Approov
 public enum ApproovDecision: Sendable {
     /// Sends the request.
     case proceed
-    /// Stops the request, which fails with an `ApproovError`.
+    /// Stops the request, which fails with a `URLError`.
     case fail
 }
 

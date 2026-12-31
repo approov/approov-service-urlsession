@@ -1165,7 +1165,7 @@ public class ApproovService {
      * @param status is the fetch status
      * @return the error
      */
-    static func statusError(message: String, status: ApproovTokenFetchStatus) -> ApproovError {
+    private static func statusError(message: String, status: ApproovTokenFetchStatus) -> ApproovError {
         switch status {
         case .noNetwork, .poorNetwork, .untrustedNetwork:
             return .networkingError(message: message, status: status)
@@ -1410,7 +1410,7 @@ public class ApproovService {
         }
         if status == .success && !approovResult.token.isEmpty {
             guard isHeaderCarriable(approovResult.token) else {
-                throw ApproovRequestPathError.sdkValue("token", header: tokenHeader)
+                throw ApproovRequestPathError.sdkValue("token", header: tokenHeader, host: hostname, status: status)
             }
             updated.setValue(tokenPrefix + approovResult.token, forHTTPHeaderField: tokenHeader)
             added.token = tokenHeader
@@ -1423,7 +1423,7 @@ public class ApproovService {
             let traceID = approovResult.traceID
             if let traceHeader, !traceHeader.isEmpty, !traceID.isEmpty {
                 guard isHeaderCarriable(traceID) else {
-                    throw ApproovRequestPathError.sdkValue("trace ID", header: traceHeader)
+                    throw ApproovRequestPathError.sdkValue("trace ID", header: traceHeader, host: hostname, status: status)
                 }
                 updated.setValue(traceID, forHTTPHeaderField: traceHeader)
                 added.traceID = traceHeader
@@ -1452,9 +1452,7 @@ public class ApproovService {
                                                          placeholders: placeholders))
             try checkCancelled()
             if decision == .fail {
-                let message = "Approov request decision of the app stopped the request to \(host): \(statusName(status))"
-                log(.debug, "ApproovService: \(message)")
-                throw statusError(message: message, status: status)
+                throw ApproovRequestPathError.stopped(host: host, status: status)
             }
         }
 
@@ -1693,8 +1691,8 @@ public class ApproovService {
      * @param request the original URLRequest to be protected
      * @param sessionConfig optional URLSessionConfiguration whose httpAdditionalHeaders are consulted for token binding and header substitution lookups (these headers are not merged into the returned request)
      * @return the URLRequest with Approov token and substitutions applied (message signing included if it is on)
-     * @throws Error if the request must not be sent: an `ApproovError` with the token fetch status if the
-     *         request decider of the app stopped it, or a `URLError` for a value that a header cannot carry
+     * @throws URLError if the request must not be sent, because the request decider of the app stopped it or
+     *         a header cannot carry a value; `userInfo["status"]` is the name of the token fetch status
      *
      * Note: In bypass mode (package initialized with an empty config string,
      * isApproovEnabled() == false), this method returns the original request unchanged without

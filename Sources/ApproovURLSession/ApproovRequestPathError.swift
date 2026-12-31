@@ -15,11 +15,29 @@
 // THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import Foundation
+import Approov
 
-// ApproovRequestPathError creates the errors a request fails with on the request path, other than a
-// decision of the app, which gives an ApproovError. Every one is a URLError, the platform's network
-// error, so that the app's error handling sees an ordinary network failure.
+// ApproovRequestPathError creates the errors a request fails with on the request path. Every one is a URLError,
+// the platform's network error, so that the app's error handling sees an ordinary network failure.
 enum ApproovRequestPathError {
+    // the key in the user info for the name of the token fetch status
+    static let statusKey = "status"
+
+    /**
+     * Creates the error for a request that the request decider of the app stopped.
+     *
+     * @param host is the host of the request
+     * @param status is the status of the token fetch
+     * @return networkConnectionLost for a network status, which a retry can solve, else unknown
+     */
+    static func stopped(host: String, status: ApproovTokenFetchStatus) -> URLError {
+        let name = ApproovService.statusName(status)
+        let message = "Approov request decision of the app stopped the request to \(host): \(name)"
+        ApproovService.log(.debug, "ApproovService: \(message)")
+        let isNetwork = [.noNetwork, .poorNetwork, .untrustedNetwork].contains(status)
+        return URLError(isNetwork ? .networkConnectionLost : .unknown,
+                        userInfo: [NSLocalizedDescriptionKey: message, statusKey: name])
+    }
 
     /**
      * Creates the error for a value the Approov SDK issued, such as a token, that a header cannot carry,
@@ -27,12 +45,15 @@ enum ApproovRequestPathError {
      *
      * @param what is the description of the value, such as "token"
      * @param header is the header that cannot carry it
+     * @param host is the host of the request
+     * @param status is the status of the token fetch
      * @return URLError for the error
      */
-    static func sdkValue(_ what: String, header: String) -> URLError {
-        let message = "ApproovService: Approov header \(header): invalid character in SDK \(what)"
+    static func sdkValue(_ what: String, header: String, host: String, status: ApproovTokenFetchStatus) -> URLError {
+        let name = ApproovService.statusName(status)
+        let message = "ApproovService: Approov header \(header) for \(host): invalid character in SDK \(what): \(name)"
         ApproovService.log(.error, message)
-        return URLError(.unknown, userInfo: [NSLocalizedDescriptionKey: message])
+        return URLError(.unknown, userInfo: [NSLocalizedDescriptionKey: message, statusKey: name])
     }
 
     /**
