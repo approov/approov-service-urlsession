@@ -1685,7 +1685,7 @@ public class ApproovService {
     }
 
     static func resetForTesting() {
-        PinningURLSessionDelegate.resetForTesting()
+        ApproovConnectionCheck.resetForTesting()
         ApproovPins.resetForTesting()
         ApproovMessageSigning.resetForTesting()
         lastARCQueue.sync { lastARC = "" }

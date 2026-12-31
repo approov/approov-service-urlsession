@@ -15,7 +15,6 @@
 // THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import Foundation
-import CommonCrypto
 import ObjectiveC
 import os.log
 
@@ -76,66 +75,12 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         return unprocessed.remove(TaskKey(session: ObjectIdentifier(session), identifier: task.taskIdentifier)) != nil
     }
 
-    // constants to provide the SPKI headers for the public key hashes
-    struct Constants {
-        static let rsa2048SPKIHeader:[UInt8] = [
-            0x30, 0x82, 0x01, 0x22, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
-            0x00, 0x03, 0x82, 0x01, 0x0f, 0x00
-        ]
-        static let rsa3072SPKIHeader:[UInt8] = [
-            0x30, 0x82, 0x01, 0xa2, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
-            0x00, 0x03, 0x82, 0x01, 0x8f, 0x00
-        ]
-        static let rsa4096SPKIHeader:[UInt8]  = [
-            0x30, 0x82, 0x02, 0x22, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
-            0x00, 0x03, 0x82, 0x02, 0x0f, 0x00
-        ]
-        static let ecdsaSecp256r1SPKIHeader:[UInt8]  = [
-            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48,
-            0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00
-        ]
-        static let ecdsaSecp384r1SPKIHeader:[UInt8]  = [
-            0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04,
-            0x00, 0x22, 0x03, 0x62, 0x00
-        ]
-    }
-    
-    // the PKI queue to manage serial access to the PKI initialization
-    private static let pkiQueue = DispatchQueue(label: "ApproovService.pki", qos: .userInitiated)
-    
-    // SPKI headers for both RSA and ECC
-    private static var spkiHeaders = [String:[Int:Data]]()
-    
-    // Indicates if the SPKI headers have been initialized
-    private static var isInitialized = false
-    
-    /**
-     * Initialize the SPKI dictionary.
-     */
-    private static func initializeSPKI() {
-        pkiQueue.sync {
-            if !isInitialized {
-                var rsaDict = [Int:Data]()
-                rsaDict[2048] = Data(Constants.rsa2048SPKIHeader)
-                rsaDict[3072] = Data(Constants.rsa3072SPKIHeader)
-                rsaDict[4096] = Data(Constants.rsa4096SPKIHeader)
-                var eccDict = [Int:Data]()
-                eccDict[256] = Data(Constants.ecdsaSecp256r1SPKIHeader)
-                eccDict[384] = Data(Constants.ecdsaSecp384r1SPKIHeader)
-                spkiHeaders[kSecAttrKeyTypeRSA as String] = rsaDict
-                spkiHeaders[kSecAttrKeyTypeECSECPrimeRandom as String] = eccDict
-                isInitialized = true
-            }
-        }
-    }
-    
     /**
      * Initialize the delegate, providing it another optional user provided delegate.
      *
      * @param delegate is the optional user delegate
      */
     init(with delegate: URLSessionDelegate?) {
-        PinningURLSessionDelegate.initializeSPKI()
         self.optionalURLDelegate = delegate
     }
 
@@ -208,14 +153,10 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
         
-        do {
-            if let serverTrust = try shouldAcceptAuthenticationChallenge(challenge: challenge) {
-                // the pinning check succeeded
-                completionHandler(.useCredential, URLCredential.init(trust: serverTrust))
-                return
-            }
-        } catch {
-            ApproovService.log(.error, "ApproovService: urlSession error \(error.localizedDescription)")
+        if let serverTrust = ApproovConnectionCheck.acceptedTrust(of: challenge.protectionSpace) {
+            // the pinning check succeeded
+            completionHandler(.useCredential, URLCredential.init(trust: serverTrust))
+            return
         }
         PinningURLSessionDelegate.recordRefusal(in: session, host: challenge.protectionSpace.host, port: challenge.protectionSpace.port)
         completionHandler(.cancelAuthenticationChallenge, nil)
@@ -269,14 +210,10 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
         
-        do {
-            if let serverTrust = try shouldAcceptAuthenticationChallenge(challenge: challenge) {
-                // the pinning check succeeded
-                completionHandler(.useCredential, URLCredential.init(trust: serverTrust))
-                return
-            }
-        } catch {
-            ApproovService.log(.error, "ApproovService: urlSession error \(error.localizedDescription)")
+        if let serverTrust = ApproovConnectionCheck.acceptedTrust(of: challenge.protectionSpace) {
+            // the pinning check succeeded
+            completionHandler(.useCredential, URLCredential.init(trust: serverTrust))
+            return
         }
         PinningURLSessionDelegate.recordRefusal(for: task, host: challenge.protectionSpace.host, port: challenge.protectionSpace.port)
         completionHandler(.cancelAuthenticationChallenge, nil)
@@ -563,150 +500,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     
     // MARK: Utilities
     
-    /**
-     * Gets the Subject Public Key Info (SPKI) header depending on a public key's type and size.
-     *
-     * @param publlcKey is the public key of the certificate
-     * @return the public key SPKI header, or nil if there was a problem
-     */
-    private func publicKeyInfoHeaderForKey(publicKey: SecKey) -> Data? {
-        guard let publicKeyAttributes = SecKeyCopyAttributes(publicKey) else {
-            return nil
-        }
-        if let keyType = (publicKeyAttributes as NSDictionary).value(forKey: kSecAttrKeyType as String) {
-            if let keyLength = (publicKeyAttributes as NSDictionary).value(forKey: kSecAttrKeySizeInBits as String) {
-                // find the header
-                if let spkiHeader:Data = PinningURLSessionDelegate.spkiHeaders[keyType as! String]?[keyLength as! Int] {
-                    return spkiHeader
-                }
-            }
-        }
-        return nil
-    }
-    
-    /**
-     * Gets a certificate's subject public key info (SPKI).
-     *
-     *@param certificate is the one being analyzed
-     *@return certificate data with the appropriate SPKI header, or nil if there was a problem
-     */
-    private func publicKeyInfoOfCertificate(certificate: SecCertificate) -> Data? {
-        guard let publicKey = SecCertificateCopyKey(certificate) else {
-            return nil
-        }
-        
-        // get the SPKI header depending on the public key's type and size
-        guard var spkiData = publicKeyInfoHeaderForKey(publicKey: publicKey) else {
-            return nil
-        }
-        
-        // combine the public key header and the public key data to form the public key info
-        guard let publicKeyData = SecKeyCopyExternalRepresentation(publicKey, nil) else {
-            return nil
-        }
-        spkiData.append(publicKeyData as Data)
-        return spkiData
-    }
-    
-    /**
-     * SHA256 of given input bytes.
-     *
-     * @param data is the input data
-     * @return the hash data
-     */
-    private func sha256(data: Data) -> Data {
-        var hash = [UInt8](repeating: 0,  count: Int(CC_SHA256_DIGEST_LENGTH))
-        data.withUnsafeBytes {
-            _ = CC_SHA256($0.baseAddress, CC_LONG(data.count), &hash)
-        }
-        return Data(hash)
-    }
-    
-    /**
-     *  Evaluates a URLAuthenticationChallenge deciding if to proceed further.
-     *
-     *  @param  challenge is the  URLAuthenticationChallenge
-     *  @return SecTrust?: valid SecTrust if authentication should proceed, nil otherwise
-     */
-    private func shouldAcceptAuthenticationChallenge(challenge: URLAuthenticationChallenge) throws -> SecTrust? {
-        // Bypass-mode early return is now handled by the calling challenge handlers before
-        // this method is invoked, so this point is only reached when Approov is enabled.
-
-        // check we have a server trust, ignore any other challenges
-        guard let serverTrust = challenge.protectionSpace.serverTrust else {
-            return nil
-        }
-        
-        // check the validity of the server cert
-        if !SecTrustEvaluateWithError(serverTrust, nil) {
-            throw ApproovError.pinningError(message: "Error during Certificate Trust Evaluation for host \(challenge.protectionSpace.host)")
-        }
-        
-        // an excluded host relies on OS trust
-        let host = challenge.protectionSpace.host
-        if ApproovService.isExcludedConnection(host: host, port: challenge.protectionSpace.port) {
-            ApproovService.log(.debug, "ApproovService: pin verification \(host) excluded")
-            return serverTrust
-        }
-
-        // the connection relies on OS trust while the pins cannot be read
-        guard let approovPins = ApproovPins.current() else {
-            ApproovService.log(.error, "ApproovService: pin verification: pins cannot be read, so the connection to \(host) relies on OS trust")
-            return serverTrust
-        }
-
-        // the pins for the host, looked up without regard to case or a trailing dot; a host that is not
-        // listed is not pinned
-        let wanted = ApproovService.normalisedHost(host)
-        var listed = false
-        var pinsForHost: [String] = []
-        for (key, pins) in approovPins where key != "*" && ApproovService.normalisedHost(key) == wanted {
-            listed = true
-            pinsForHost.append(contentsOf: pins)
-        }
-        if !listed {
-            ApproovService.log(.debug, "ApproovService: pin verification \(host) unpinned")
-            return serverTrust
-        }
-        if pinsForHost.isEmpty {
-            // no pins of its own, so the Managed Trust Roots apply, and with none of those either the
-            // connection relies on OS trust
-            pinsForHost = approovPins["*"] ?? []
-            if pinsForHost.isEmpty {
-                PinningURLSessionDelegate.warnOfOSTrust(host: wanted, pins: approovPins)
-                return serverTrust
-            }
-        }
-
-        // iterate over the certificate chain
-        guard let certificates = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate] else {
-            throw ApproovError.pinningError(message: "Error getting the certificate chain for host \(host)")
-        }
-        for serverCert in certificates {
-            // get the subject public key info from the certificate
-            if let publicKeyInfo = publicKeyInfoOfCertificate(certificate: serverCert) {
-                // compute the SHA-256 hash of the public key info and base64 encode to create the pin value
-                let publicKeyHash = sha256(data: publicKeyInfo)
-                let publicKeyHashBase64 = String(data:publicKeyHash.base64EncodedData(), encoding: .utf8)
-                
-                // see if we have a match on a pin for this certificate in the chain
-                for pin in pinsForHost {
-                    if publicKeyHashBase64 == pin {
-                        ApproovService.log(.debug, "ApproovService: matched pin \(pin) for \(host) from \(pinsForHost.count) pins")
-                        return serverTrust
-                    }
-                }
-            }
-            else {
-                ApproovService.log(.info, "ApproovService: skipping unsupported certificate type")
-            }
-        }
-        
-        // we return nil if no match in current set of pins from Approov SDK and certificate chain seen during the TLS handshake
-        ApproovService.log(.error, "ApproovService: pin verification failed for \(host) with no match for \(pinsForHost.count) pins")
-        return nil
-    }
-
     // MARK: URLSessionWebSocketDelegate
 
     /**
@@ -732,10 +525,8 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         }
     }
 
-    // guards the hosts warned of OS trust for the current pin set, and the tasks of each underlying session
+    // guards the tasks of each underlying session
     private static let verdictLock = NSLock()
-    private static var osTrustWarnings: Set<String> = []
-    private static var osTrustPins: [String: [String]] = [:]
 
     // keys for what is noted on a task: the refused connection that it waited for, and that its last request was sent
     private static var refusedKey: UInt8 = 0
@@ -828,21 +619,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         objc_setAssociatedObject(task, &sentKey, isSent, .OBJC_ASSOCIATION_RETAIN)
     }
 
-    // logs once per host and pin set that a listed host with no pins and no Managed Trust Roots relies on
-    // OS trust, naming the host and never a pin
-    private static func warnOfOSTrust(host: String, pins: [String: [String]]) {
-        verdictLock.lock()
-        if osTrustPins != pins {
-            osTrustPins = pins
-            osTrustWarnings.removeAll()
-        }
-        let first = osTrustWarnings.insert(host).inserted
-        verdictLock.unlock()
-        if first {
-            ApproovService.log(.warning, "ApproovService: pin verification \(host) has no pins and no Managed Trust Roots, so its connections rely on OS trust")
-        }
-    }
-
     /**
      * Restates the cancellation of a task whose connection the pin check refused as
      * NSURLErrorServerCertificateUntrusted, so the app does not read it as its own cancellation. The
@@ -877,11 +653,4 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         return NSError(domain: NSURLErrorDomain, code: NSURLErrorServerCertificateUntrusted, userInfo: info)
     }
 
-    // forgets the verdicts and warnings, for tests
-    static func resetForTesting() {
-        verdictLock.lock()
-        osTrustWarnings.removeAll()
-        osTrustPins = [:]
-        verdictLock.unlock()
-    }
 }
