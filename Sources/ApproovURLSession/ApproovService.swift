@@ -952,7 +952,9 @@ public class ApproovService {
         for occurrence in queryOccurrences(in: text) {
             let digest = queryValueDigest(String(text[occurrence.value]))
             let name = decoded(occurrence.name)
-            guard let entry = values.first(where: { $0["name"].map(decoded) == name && $0["installed"] == digest }),
+            let candidates = values.filter { $0["installed"] == digest }
+            guard let entry = candidates.first(where: { $0["name"] == occurrence.name })
+                    ?? candidates.first(where: { $0["name"].map(decoded) == name }),
                   let written = entry["app"] else {
                 continue
             }

@@ -528,4 +528,18 @@ final class Redirect370Tests: XCTestCase {
         let result = try ApproovService.signRequest(retry)
         XCTAssertEqual(result.url?.query, "k=own-key&retry=1")
     }
+
+    func testAnExactParameterNameIsRestoredBeforeAnEqualDecodedName() throws {
+        _ = try ApproovService.fetchSecureString(key: "second-key", newDef: "secret-value")
+        ApproovService.addSubstitutionQueryParam(key: "%6B")
+        ApproovService.addSubstitutionQueryParam(key: "k")
+        for query in ["%6B=own-key&k=second-key", "k=second-key&%6B=own-key"] {
+            var retry = try ApproovService.signRequest(URLRequest(url: try XCTUnwrap(URL(string: base + "/a?" + query))))
+            XCTAssertEqual(retry.url?.query?.components(separatedBy: "secret-value").count, 3)
+            retry.url = URL(string: try XCTUnwrap(retry.url?.absoluteString) + "&retry=1")
+            ApproovService.addExclusionURLRegex(urlRegex: "retry=1")
+            XCTAssertEqual(try ApproovService.signRequest(retry).url?.query, query + "&retry=1")
+            ApproovService.removeExclusionURLRegex(urlRegex: "retry=1")
+        }
+    }
 }
