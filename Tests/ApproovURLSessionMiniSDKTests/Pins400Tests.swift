@@ -138,12 +138,17 @@ final class Pins400Tests: XCTestCase {
     }
 
     // tells if the package accepts a connection to a server with the test certificate
-    private func accepts(host: String? = nil, port: Int = 443, in session: URLSession = .shared, file: StaticString = #filePath, line: UInt = #line) throws -> Bool {
+    private func accepts(host: String? = nil, port: Int = 443, in session: URLSession = .shared, task: URLSessionTask? = nil, file: StaticString = #filePath, line: UInt = #line) throws -> Bool {
         let challenge = URLAuthenticationChallenge(protectionSpace: try TestProtectionSpace(host: host ?? self.host, port: port),
                                                    proposedCredential: nil, previousFailureCount: 0, failureResponse: nil,
                                                    error: nil, sender: TestSender())
         var result: URLSession.AuthChallengeDisposition?
-        PinningURLSessionDelegate(with: nil).urlSession(session, didReceive: challenge) { disposition, _ in result = disposition }
+        let delegate = PinningURLSessionDelegate(with: nil)
+        if let task {
+            delegate.urlSession(session, task: task, didReceive: challenge) { disposition, _ in result = disposition }
+        } else {
+            delegate.urlSession(session, didReceive: challenge) { disposition, _ in result = disposition }
+        }
         return try XCTUnwrap(result, file: file, line: line) == .useCredential
     }
 
@@ -328,6 +333,37 @@ final class Pins400Tests: XCTestCase {
                 wait(for: [done], timeout: 10)
                 XCTAssertEqual(code, NSURLErrorCancelled, name)
             }
+        }
+    }
+
+    func testARefusalForOneTaskDoesNotChangeTheErrorOfAnotherTask() throws {
+        setPins([otherPin], host: "slow.example.test")
+        try initialize()
+        // so that the token fetch of the first task does not move the second one to a new session
+        _ = try ApproovService.fetchToken(url: "https://slow.example.test")
+        for hasHandler in [false, true] {
+            let recorder = Recorder()
+            let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            let own = session.pinnedURLSession
+            func start(_ name: String) throws -> (task: URLSessionTask, cancel: () -> Int?) {
+                let done = expectation(description: name)
+                var code: Int?
+                let onEnd: (Error?) -> Void = { code = ($0 as NSError?)?.code; done.fulfill() }
+                let task = try startSlowTask(session, handler: hasHandler ? onEnd : nil)
+                return (task, {
+                    recorder.onComplete = hasHandler ? nil : onEnd
+                    task.cancel()
+                    self.wait(for: [done], timeout: 10)
+                    return code
+                })
+            }
+            let first = try start("first"), second = try start("second")
+            XCTAssertTrue(session.pinnedURLSession === own, "the tasks have different sessions")
+            XCTAssertFalse(try accepts(host: "slow.example.test", in: own, task: second.task))
+            // URLSession cancels the task whose connection the package refuses
+            XCTAssertEqual(second.cancel(), NSURLErrorServerCertificateUntrusted, "handler: \(hasHandler)")
+            XCTAssertEqual(first.cancel(), NSURLErrorCancelled, "handler: \(hasHandler)")
         }
     }
 

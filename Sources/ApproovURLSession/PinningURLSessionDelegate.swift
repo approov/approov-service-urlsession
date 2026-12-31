@@ -278,7 +278,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         } catch {
             ApproovService.log(.error, "ApproovService: urlSession error \(error.localizedDescription)")
         }
-        PinningURLSessionDelegate.recordRefusal(in: session, host: challenge.protectionSpace.host, port: challenge.protectionSpace.port)
+        PinningURLSessionDelegate.recordRefusal(for: task)
         completionHandler(.cancelAuthenticationChallenge, nil)
     }
     
@@ -747,6 +747,9 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     private static var startKey: UInt8 = 0
     private static var sentKey: UInt8 = 0
 
+    // key for the mark on a task whose own challenge the pin check refused
+    private static var refusedKey: UInt8 = 0
+
     // key for the refused connections of a session, which its tasks have too
     private static var refusalsKey: UInt8 = 0
 
@@ -798,7 +801,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
 
     /**
      * Records that the pin check refused a connection, so that the cancellation of a task that waited for it
-     * can be reported as an untrusted certificate.
+     * can be reported as an untrusted certificate. The challenge does not tell which tasks waited.
      *
      * @param session is the underlying session of the connection
      * @param host is the host of the connection
@@ -809,6 +812,15 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         defer { verdictLock.unlock() }
         refusalCount += 1
         refusals(of: session).last[connectionKey(host: host, port: port)] = refusalCount
+    }
+
+    /**
+     * Records that the pin check refused the connection of one task, which the challenge named.
+     *
+     * @param task is the task
+     */
+    static func recordRefusal(for task: URLSessionTask) {
+        objc_setAssociatedObject(task, &refusedKey, true, .OBJC_ASSOCIATION_RETAIN)
     }
 
     /**
@@ -854,8 +866,8 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      * Restates the cancellation of a task whose connection the pin check refused as
      * NSURLErrorServerCertificateUntrusted, so the app does not read it as its own cancellation. The
      * cancellation is kept as the underlying error, and any other error passes through unchanged. URLSession
-     * gives the same error if the app cancels the task. So the refusal must be for the session, host and port of
-     * the task and come after its start, and the task must not have sent its last request.
+     * gives the same error if the app cancels the task. So the refusal must be for the task itself, or for its
+     * session, host and port after its start, and the task must not have sent its last request.
      *
      * @param error is the error the task completed with
      * @param task is the task
@@ -880,7 +892,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         verdictLock.lock()
         let refusal = refusals.last[connectionKey(host: host, port: failingURL?.port ?? 443)] ?? 0
         verdictLock.unlock()
-        guard refusal > start else {
+        guard refusal > start || objc_getAssociatedObject(task, &refusedKey) != nil else {
             return error
         }
         var info: [String: Any] = [NSLocalizedDescriptionKey: "Approov pinning: certificate not trusted for \(host)",
