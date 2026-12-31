@@ -26,9 +26,11 @@ final class RemovedNames400Tests: XCTestCase {
         "ApproovServiceMutator", "setServiceMutator", "getServiceMutator", "ApproovDefaultMessageSigning",
         "SignatureParametersFactory", "getMessageSignature", "getAccountMessageSignature",
         "getInstallMessageSignature", "enableLogging", "initializationFailure", "configurationError",
+        "ApproovURLSession", "dataWithApproov", "uploadWithApproov", "downloadWithApproov",
+        "dataTaskPublisherWithApproov", "ApproovSessionTaskObserver",
     ]
-    // these stay as internal types
-    private let internalOnly = ["ApproovSessionTaskObserver", "SignatureParameters"]
+    // this stays as an internal type
+    private let internalOnly = ["SignatureParameters"]
 
     private func sources() throws -> [(name: String, text: String)] {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

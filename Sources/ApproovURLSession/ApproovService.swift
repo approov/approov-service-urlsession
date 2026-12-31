@@ -1673,7 +1673,7 @@ public class ApproovService {
     /**
      * Convenience method that applies Approov protection to a URLRequest and returns the
      * protected request directly. This is intended for use with HTTP transports that own their
-     * own URLSession (e.g. Apollo iOS, gRPC-Swift) where substituting ApproovURLSession is
+     * own URLSession (e.g. Apollo iOS, gRPC-Swift) where a session from makeSession is
      * not possible.
      *
      * No fetch status makes it throw, unless the request decider of the app stops the request.

@@ -20,7 +20,7 @@ import Foundation
 /**
  * ApproovPins holds the pins that the package read last from the SDK. It also counts the changes after which
  * a connection that is already open can be one that the current pins do not accept. URLSession checks a
- * connection only when it opens, so ApproovURLSession compares this count to know when to use new connections.
+ * connection only when it opens, so a session compares this count to know when to use new connections.
  */
 enum ApproovPins {
     // guards the state below, and is held while the SDK gives the pins so that older pins never replace newer ones
