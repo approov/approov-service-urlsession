@@ -37,12 +37,8 @@ public class ApproovURLSession: URLSession {
     private var openSessions: [URLSession]
     private var isEnding = false
 
-    // the highest identifier of a task so far, and if there was more than one underlying session, guarded by sessionsLock
+    // the highest identifier of a task so far, guarded by sessionsLock
     private var lastIdentifier = 0
-    private var hasReplacedSession = false
-
-    // key for the mark on a task that has its final identifier
-    private static var identifiedKey: UInt8 = 0
 
     // the count of ApproovPins when the current underlying session was created
     private var connectionGeneration: Int
@@ -57,40 +53,44 @@ public class ApproovURLSession: URLSession {
             // the cookies, credentials and cache are objects that the configuration refers to, so they stay
             currentSession = URLSession(configuration: currentSession.configuration, delegate: pinningURLSessionDelegate,
                                         delegateQueue: currentSession.delegateQueue)
+            ApproovURLSession.useIdentifiers(upTo: lastIdentifier, in: currentSession)
             openSessions.append(currentSession)
-            hasReplacedSession = true
             connectionGeneration = generation
             ApproovService.log(.debug, "ApproovService: later tasks use new connections")
         }
         return currentSession
     }
 
+    // the URL of a task that only uses an identifier, and that never starts
+    private static let placeholderURL = URL(string: "approov-placeholder:")!
+
     /**
-     * Gives a new task an identifier that no other task of this session has. Each underlying URLSession counts
-     * its tasks from 1, and the app can use the identifier to find its own data for a task. The tasks keep their
-     * identifiers while there is only one underlying session. URLSession has no public method to set an
-     * identifier, so the method can be missing in a later OS version. A warning is then logged.
+     * Makes a new underlying session continue the identifiers of the one before. Each URLSession counts its tasks
+     * from 1, but the app sees one session, and it can use the identifier to find its own data for a task. So the
+     * lower identifiers are used for tasks that are cancelled at once. The delegate of the app does not hear of
+     * them. Some more are used, for tasks that another thread makes on the old session at the same time.
      *
-     * @param task is the task, as URLSession made it
+     * @param last is the highest identifier of a task so far
+     * @param session is the new underlying session
      */
-    func identify(_ task: URLSessionTask) {
+    private static func useIdentifiers(upTo last: Int, in session: URLSession) {
+        autoreleasepool {
+            for _ in 0..<(last + 100) {
+                session.dataTask(with: placeholderURL).cancel()
+            }
+        }
+    }
+
+    // tells if a task only uses an identifier
+    static func isPlaceholder(_ task: URLSessionTask) -> Bool {
+        return task.originalRequest?.url == placeholderURL
+    }
+
+    // notes the identifier of a new task
+    func noteIdentifier(of task: URLSessionTask) {
         sessionsLock.lock()
         defer { sessionsLock.unlock() }
-        guard objc_getAssociatedObject(task, &ApproovURLSession.identifiedKey) == nil else {
-            return
-        }
-        objc_setAssociatedObject(task, &ApproovURLSession.identifiedKey, true, .OBJC_ASSOCIATION_RETAIN)
-        guard hasReplacedSession else {
-            lastIdentifier = max(lastIdentifier, task.taskIdentifier)
-            return
-        }
-        lastIdentifier += 1
-        if task.responds(to: NSSelectorFromString("setTaskIdentifier:")) {
-            task.setValue(lastIdentifier, forKey: "taskIdentifier")
-        }
-        if task.taskIdentifier != lastIdentifier {
-            ApproovService.log(.warning, "ApproovService: the identifier \(task.taskIdentifier) of a task may not be unique in its session")
-        }
+        lastIdentifier = max(lastIdentifier, task.taskIdentifier)
     }
 
     // the underlying sessions that are not invalid, or the last one if all are
@@ -196,7 +196,7 @@ public class ApproovURLSession: URLSession {
         guardOnly: Bool = false
     ) {
         // for an OS version whose delegate does not hear of a new task
-        ApproovSessionTaskObserver.observableTask(for: task).map(identify)
+        noteIdentifier(of: task)
         PinningURLSessionDelegate.noteSession(session, of: task)
         ApproovURLSession.taskObserver.observe(
             task: task,

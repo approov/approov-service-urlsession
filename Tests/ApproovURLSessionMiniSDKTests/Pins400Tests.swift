@@ -76,12 +76,17 @@ private final class Recorder: NSObject, URLSessionDataDelegate {
     private var createdTasks: [Int] = []
     private var completedTasks: [Int] = []
     var created: [Int] { lock.lock(); defer { lock.unlock() }; return createdTasks }
+    private var measuredTasks: [Int] = []
+    var measured: [Int] { lock.lock(); defer { lock.unlock() }; return measuredTasks }
     var completed: [Int] { lock.lock(); defer { lock.unlock() }; return completedTasks }
     var onInvalid: (() -> Void)?
     var onComplete: ((Error?) -> Void)?
 
     private func add(_ event: String, _ session: URLSession) {
         lock.lock(); events.append(event); sessions.append(session); lock.unlock()
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        lock.lock(); measuredTasks.append(task.taskIdentifier); lock.unlock()
     }
     @available(iOS 16.0, macOS 13.0, watchOS 9.0, *)
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
@@ -606,8 +611,12 @@ final class Pins400Tests: XCTestCase {
                 task.cancel()
             }
         }
-        XCTAssertEqual(identifiers, Array(1...15))
-        XCTAssertEqual(tasks(of: session).filter { $0.state == .running }.map { $0.taskIdentifier }.sorted(), [1, 2, 6, 7, 11, 12])
+        // the numbers go up, also in a new underlying session, but some can be left out
+        XCTAssertEqual(identifiers, Array(Set(identifiers)).sorted())
+        XCTAssertEqual(tasks(of: session).filter { $0.state == .running }.map { $0.taskIdentifier }.sorted(),
+                       [0, 1, 5, 6, 10, 11].map { identifiers[$0] })
+        // the app does not see the tasks that the package makes for the numbers
+        XCTAssertTrue(Set(tasks(of: session).map { $0.taskIdentifier }).isSubset(of: identifiers))
         if #available(iOS 16.0, macOS 13.0, watchOS 9.0, *) {
             XCTAssertEqual(recorder.created, identifiers)
         }
@@ -615,6 +624,7 @@ final class Pins400Tests: XCTestCase {
         SlowProtocol.answerAll()
         while recorder.completed.count < identifiers.count && Date() < limit { usleep(5000) }
         XCTAssertEqual(recorder.completed.sorted(), identifiers)
+        XCTAssertEqual(Set(recorder.measured), Set(identifiers))
     }
 
     func testARefusalDoesNotChangeTheErrorOfATaskWhoseRequestIsNotReady() throws {
