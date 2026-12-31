@@ -99,6 +99,37 @@ final class Redirect370Tests: XCTestCase {
         XCTAssertEqual(echo.headers["api-key"], "secret-value")
     }
 
+    // the same as the test above, but without a server
+    func testATargetWithAnUnprotectedURLGetsItsSecretsAndNoToken() throws {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: base)))
+        request.setValue("own-key", forHTTPHeaderField: "Api-Key")
+        let first = try ApproovService.process(request, sessionConfig: nil)
+        XCTAssertNotNil(first.value(forHTTPHeaderField: "Approov-Token"))
+        XCTAssertNotNil(first.value(forHTTPHeaderField: "Signature"))
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        // URLSession gives the target the headers of the redirected request
+        let task = session.dataTask(with: first)
+        var target = first
+        target.url = URL(string: "https://secrets.example.test/landing")
+        let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(first.url), statusCode: 307, httpVersion: "HTTP/1.1",
+                                                     headerFields: ["Location": "https://secrets.example.test/landing"]))
+        MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
+            "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"UNPROTECTED_URL\"}}")
+        let done = expectation(description: "redirect")
+        var sent: URLRequest?
+        PinningURLSessionDelegate(with: nil).urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: target) {
+            sent = $0
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 20)
+        XCTAssertEqual(sent?.url, target.url)
+        XCTAssertNil(sent?.value(forHTTPHeaderField: "Approov-Token"))
+        XCTAssertNil(sent?.value(forHTTPHeaderField: "Signature"))
+        XCTAssertNil(sent?.value(forHTTPHeaderField: "Signature-Input"))
+        XCTAssertEqual(sent?.value(forHTTPHeaderField: "Api-Key"), "secret-value")
+    }
+
     func testASameOriginRedirectIsProtectedAndSignedAfresh() throws {
         let target = base + "/after-redirect"
         let echo = try send(try redirect(to: target, status: 303, method: "POST"))

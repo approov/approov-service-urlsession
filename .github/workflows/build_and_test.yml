@@ -21,6 +21,8 @@ jobs:
       # core-service-layers-testing script, but invoked here when needed.
       TESTING_REPLY_URL: ${{ vars.TESTING_REPLY_URL }}
       TESTING_REPLY_URL_UNPROTECTED: ${{ vars.TESTING_REPLY_URL_UNPROTECTED }}
+      # Optional: a test that needs this endpoint is skipped if the variable is not set
+      TESTING_REPLY_URL_PINNING_ONLY: ${{ vars.TESTING_REPLY_URL_PINNING_ONLY }}
       # Required for the redeploy script invocation on failure
       CLOUDFLARE_API_TOKEN_WORKERS_DEV: ${{ secrets.CLOUDFLARE_API_TOKEN_WORKERS_DEV }}
       CLOUDFLARE_ACCOUNT_ID_WORKERS_DEV: ${{ secrets.CLOUDFLARE_ACCOUNT_ID_WORKERS_DEV }}
@@ -148,6 +150,7 @@ jobs:
           PASS  = "\u2705"
           FAIL  = "\u274c"
           SKIP  = "\u23ed\ufe0f"
+          ICONS = {"passed": PASS, "failed": FAIL, "skipped": SKIP}
 
           output_path = "test_output.txt"
           if not os.path.exists(output_path):
@@ -159,7 +162,7 @@ jobs:
 
           # Regex for Swift/XCTest output:
           # Test Case '-[Suite.TestClass testName]' passed (0.123 seconds).
-          test_re = re.compile(r"Test Case '-\[(?P<suite>[^. ]+)\.(?P<class>[^ ]+) (?P<name>[^\]]+)\]' (?P<status>passed|failed) \((?P<time>[0-9.]+) seconds\)")
+          test_re = re.compile(r"Test Case '-\[(?P<suite>[^. ]+)\.(?P<class>[^ ]+) (?P<name>[^\]]+)\]' (?P<status>passed|failed|skipped) \((?P<time>[0-9.]+) seconds\)")
           
           results = []
           for line in lines:
@@ -179,17 +182,18 @@ jobs:
 
           total = len(results)
           passed = sum(1 for r in results if r["status"] == "passed")
-          failed = total - passed
+          skipped = sum(1 for r in results if r["status"] == "skipped")
+          failed = total - passed - skipped
           overall_ok = (failed == 0)
 
           # ── Console output ──────────────────────────────────────────────────
           icon = PASS if overall_ok else FAIL
           print()
           print(f"{'='*70}")
-          print(f"  {icon}  Swift Test Summary  |  {passed}/{total} passed  |  {failed} failed")
+          print(f"  {icon}  Swift Test Summary  |  {passed}/{total} passed  |  {failed} failed  |  {skipped} skipped")
           print(f"{'='*70}")
           for r in results:
-              print(f"  {PASS if r['status'] == 'passed' else FAIL}  {r['name']:<55} ({r['time']:.3f}s)")
+              print(f"  {ICONS[r['status']]}  {r['name']:<55} ({r['time']:.3f}s)")
           print()
 
           # ── GitHub Job Summary (markdown) ───────────────────────────────────
@@ -198,11 +202,11 @@ jobs:
               with open(summary_path, "a") as md:
                   badge = "\U0001f7e2 PASSED" if overall_ok else "\U0001f534 FAILED"
                   md.write(f"### Swift Tests &nbsp; {badge}\n\n")
-                  md.write(f"> **{passed} passed** &nbsp;|&nbsp; **{failed} failed** &nbsp;|&nbsp; **{total} total**\n\n")
+                  md.write(f"> **{passed} passed** &nbsp;|&nbsp; **{failed} failed** &nbsp;|&nbsp; **{skipped} skipped** &nbsp;|&nbsp; **{total} total**\n\n")
                   md.write("| Status | Test Case | Time |\n")
                   md.write("|--------|-----------|-----:|\n")
                   for r in results:
-                      icon = "\U0001f7e2" if r["status"] == "passed" else "\U0001f534"
+                      icon = ICONS[r["status"]]
                       md.write(f"| {icon} | `{r['name']}` | {r['time']:.3f}s |\n")
 
           sys.exit(0 if overall_ok else 1)
