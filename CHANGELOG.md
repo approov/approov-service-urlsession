@@ -14,7 +14,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - `dataTaskPublisherWithApproov` and `dataTaskPublisherApproov` are removed. Use `dataTaskPublisher(for:)` of `URLSession`.
 - A request that fails gives a `URLError`, not an `ApproovError`. `signRequest` throws the same errors. Read the token fetch status from `userInfo["status"]`. The code is `.networkConnectionLost` for a network status.
 - `task.currentRequest` shows the request of your app, without the token and the signatures. To see what the package adds, use `setLoggingLevel(.debug)` or look at the request on your backend.
-- On watchOS, a session adds nothing to a request. Call `signRequest` immediately before each request.
+- On watchOS, a session adds nothing to a request. Call `initialize` before your app sends its first request. Call `signRequest` immediately before each request.
 - The package no longer fails a request for a fetch status by default. To stop a request for each status that the 3.7.x default stopped, set this request decider:
 
   ```swift
@@ -68,7 +68,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - **Breaking:** The package processes each redirect as a new request for its target, also if it changed nothing in the first request.
 - **Breaking:** The package never changes the URL of a redirect target. It substitutes query parameters only if the URL is equal to the URL that your app wrote.
 - The package reads the pins after every token fetch, and after a secure string or custom JWT fetch that reports a configuration change.
-- When the pins change, later requests of a session use new connections. This is also the case after each new initialization, or when your app removes an exclusion. Requests that are already sent complete.
+- On iOS, when the pins change, later requests of a session use new connections. This is also the case after each new initialization, or when your app removes an exclusion. Requests that are already sent complete.
 - The delegate of a task can decide redirects and HTTP authentication. It never decides server trust for a request that the package protects.
 - A missing account signature gives a debug log line only, if the token has no `mskid` claim.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.

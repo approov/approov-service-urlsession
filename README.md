@@ -81,7 +81,7 @@ Next, [initialize the package](#initializing).
 
 ## INITIALIZING
 
-Initialize `ApproovService` once, when your app starts, with your Approov config string. Do this before your app sends its first request, for example in `application(_:didFinishLaunchingWithOptions:)`. If your app sends a request through a session from `makeSession` before `initialize`, the request goes out without Approov protection.
+Initialize `ApproovService` once, when your app starts, with your Approov config string. Do this before your app sends its first request, for example in `application(_:didFinishLaunchingWithOptions:)`. If your app sends a request through a session from `makeSession` before `initialize`, the request goes out without Approov protection. On watchOS, this order is also necessary for the connection check. See [using the package on watchOS](#using-the-package-on-watchos).
 
 ```swift
 import ApproovURLSessionPackage
@@ -133,16 +133,36 @@ let (data, response) = try await session.data(for: request)
 
 Keep one session for the whole life of your app. You can also give the session to a library that accepts a `URLSession`. If a library owns its own `URLSession`, call [signRequest](REFERENCE.md#signrequest) to get a protected copy of a request.
 
-On watchOS, the session checks the connections but does not add a token. Call `signRequest` immediately before each request:
-
-```swift
-let session = ApproovService.makeSession(configuration: .default)
-// signRequest can need network access, so do not call it from the main thread
-let signed = try ApproovService.signRequest(request)
-let (data, response) = try await session.data(for: signed)
-```
+On watchOS, your app also calls `signRequest` for each request. See [using the package on watchOS](#using-the-package-on-watchos).
 
 A background session gets no protection. See [what the package does not support](ADVANCED.md#what-the-package-does-not-support).
+
+## USING THE PACKAGE ON WATCHOS
+
+On watchOS, a session from `makeSession` checks the connections, but it does not add a token to your requests. Your app asks for the token of each request with `signRequest`:
+
+1. Call `initialize` when your app starts, before it sends its first request.
+2. Make one session with `makeSession`, and keep it.
+3. For each request, call `signRequest` and send the result on that session immediately. The signatures expire after 15 seconds.
+
+```swift
+import Foundation
+import ApproovURLSessionPackage
+
+final class APIClient {
+    private let session = ApproovService.makeSession(configuration: .default)
+
+    func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        // signRequest can need network access, so do not call it from the main thread
+        let signed = try await Task.detached { try ApproovService.signRequest(request) }.value
+        return try await session.data(for: signed)
+    }
+}
+```
+
+If you do not call `signRequest`, the request goes out without a token, and your app gets no error.
+
+A connection is checked only when it opens. If your app sends a request before `initialize`, that connection is not checked against your pins, and later requests can use it. So always call `initialize` first. [Connections on watchOS](ADVANCED.md#connections-on-watchos) has the details.
 
 ## CUSTOMIZING THE BEHAVIOUR
 

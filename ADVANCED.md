@@ -177,7 +177,7 @@ do {
 
 In bypass mode, and before any `initialize`, requests go out with no Approov processing. There is no token, signature, secure string or Approov connection check. The methods that call the SDK throw `ApproovError.permanentError` without calling it. This can happen when another SDK, an app extension or a background task sends a request before your app calls `initialize`.
 
-You can also use bypass mode as a feature flag, or while your app fetches the Approov config string remotely. A later `initialize` with the Approov config string turns Approov on. A session that you already made protects its requests from then on, and sends them on new connections. Once protection is on, the package ignores an `initialize` with an empty string.
+You can also use bypass mode as a feature flag, or while your app fetches the Approov config string remotely. A later `initialize` with the Approov config string turns Approov on. On iOS, a session that you already made protects its requests from then on, and sends them on new connections. On watchOS, make a new session after you turn Approov on. See [connections on watchOS](#connections-on-watchos). Once protection is on, the package ignores an `initialize` with an empty string.
 
 `initialize` never resets your configuration. This covers the header names and the prefix, the binding header, the substitutions and the exclusions. It also covers the request decider, the signing switch and the logging level. Configure immediately next to `initialize`. You can also configure before it. A setting applies to requests that the package processes after you make it.
 
@@ -244,7 +244,7 @@ The Approov token is a bearer token: whoever copies it can use it until it expir
 
 A request whose connection fails the check fails with `NSURLErrorServerCertificateUntrusted`. A failure logs an error that names the host, such as `ApproovService: pin verification failed for api.example.com with no match for 2 pins`.
 
-The package reads the pins after every token fetch. When they change, later tasks of the session use new connections, which the package checks against the new pins. Requests that are already sent complete on their connections. The request whose own token fetch brings the new pins uses a new connection. The package also reads the pins after each new initialization, and later tasks then use new connections. Once protection is on, an `initialize` with the same values changes nothing.
+The package reads the pins after every token fetch. On iOS, when they change, later tasks of the session use new connections, which the package checks against the new pins. Requests that are already sent complete on their connections. On iOS, the request whose own token fetch brings the new pins uses a new connection. The package also reads the pins after each new initialization, and on iOS, later tasks then use new connections. Once protection is on, an `initialize` with the same values changes nothing. On watchOS, a connection that is open stays in use. See [connections on watchOS](#connections-on-watchos).
 
 In these cases the connection relies on the trust of the operating system alone:
 
@@ -253,6 +253,17 @@ In these cases the connection relies on the trust of the operating system alone:
 * An [exclusion](#excluding-urls) matches the whole host.
 * The domain has no pins, and your account has no Managed Trust Roots. The package logs a warning.
 * The connection is made before `initialize`, or in [bypass mode](#initialization).
+
+### Connections on watchOS
+
+On watchOS, your app holds the session that sends its requests, so the package cannot move it to new connections. The package checks a connection when it opens, against the pins that it has at that time. The connection then stays in use until it closes. This has two effects:
+
+* **A request before `initialize`.** Its connection is not checked against your pins, and later requests can use it, with their tokens. Call `initialize` before your app sends its first request. If your app turns Approov on later, make a new session at that time.
+* **The pins change while a connection is in use.** The connection stays in use until it closes. It passed the check against the earlier pins, so this matters only if you removed a pin because its key is not safe anymore. An app that sends requests all the time, such as during a long workout, can keep a connection for the longest time.
+
+`signRequest` fetches a token, and the package then reads the pins. So each connection that opens after that is checked against the current pins, also in a session that your app made a long time ago.
+
+To make sure that later requests use new connections, make a new session. Call `finishTasksAndInvalidate` on the earlier session, and do not use it again. Your app stops with an exception if it creates a task on a session that is invalid.
 
 ### Custom authentication challenges
 
@@ -286,7 +297,7 @@ If the request decider stops a redirect, your app gets that error, not the redir
 
 | What you use | What the server receives | What you can use instead |
 | :--- | :--- | :--- |
-| A session on watchOS | The request as your app wrote it. The connection is checked. A redirect gets nothing from the package. | [signRequest](REFERENCE.md#signrequest) immediately before each request |
+| A session on watchOS | The request as your app wrote it. The connection is checked. A redirect gets nothing from the package. | [signRequest](REFERENCE.md#signrequest) immediately before each request. See [using the package on watchOS](README.md#using-the-package-on-watchos). |
 | A background session, from `URLSessionConfiguration.background(withIdentifier:)` | The request as your app wrote it. `makeSession` logs an error. The connection is checked only while your app runs. | A session with a `.default` or `.ephemeral` configuration |
 | `URLSession.shared`, or a session that your app creates without `makeSession` | The request as your app wrote it. The connection is not checked. | A session from `makeSession` |
 | An upload task from resume data, or a stream task | Nothing from the package | A new upload task |

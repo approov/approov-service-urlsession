@@ -23,8 +23,8 @@ extension ApproovService {
      * before it sends each request.
      *
      * This method never fails. Your app can call it before initialize, and requests after initialize are then
-     * protected. Keep one session for the whole life of your app. When you do not need a session anymore,
-     * invalidate it, as with any URLSession.
+     * protected. On watchOS, do not send a request on the session before initialize. Keep one session for the
+     * whole life of your app. When you do not need a session anymore, invalidate it, as with any URLSession.
      *
      * @param configuration is the configuration, which is copied, so a later change to it has no effect
      * @param delegate is the delegate of the session, or nil for none

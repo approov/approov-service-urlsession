@@ -51,10 +51,10 @@ static func makeSession(configuration: URLSessionConfiguration = .default, deleg
 ```
 
 * The parameters are those of `URLSession(configuration:delegate:delegateQueue:)`. The package copies the configuration, so a later change to it has no effect on the session.
-* It never fails. Your app can call it before `initialize`. Requests that your app sends after `initialize` are then protected.
-* When the pins change, or protection turns on, later requests use new connections. Requests that are already sent complete.
+* It never fails. Your app can call it before `initialize`. Requests that your app sends after `initialize` are then protected. On watchOS, do not send a request on it before `initialize`.
+* On iOS, when the pins change, or protection turns on, later requests use new connections. Requests that are already sent complete.
 * Keep one session for the whole life of your app. When you do not need a session anymore, invalidate it, as with any `URLSession`.
-* On watchOS and for a background session, it checks the connections and adds nothing to the requests. On watchOS, call [signRequest](#signrequest) immediately before each request.
+* On watchOS and for a background session, it checks the connections and adds nothing to the requests. On watchOS, call [signRequest](#signrequest) immediately before each request. See [connections on watchOS](ADVANCED.md#connections-on-watchos).
 
 [What the package does not support](ADVANCED.md#what-the-package-does-not-support) lists the sessions and tasks that get no protection, or only a part of it.
 
@@ -340,7 +340,7 @@ static func setInstallAttrsInToken(_ attrs: String) throws
 
 ## signRequest
 
-Processes a request and returns the protected copy, for watchOS, or for a library that owns its own `URLSession`.
+Processes a request and returns the protected copy, for watchOS, or for a library that owns its own `URLSession`. See [using the package on watchOS](README.md#using-the-package-on-watchos).
 
 ```swift
 static func signRequest(_ request: URLRequest, sessionConfig: URLSessionConfiguration? = nil) throws -> URLRequest
