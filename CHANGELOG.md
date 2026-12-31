@@ -73,7 +73,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - The package does not look for query parameters in the fragment of a URL.
 - A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
 - When your app cancels the Swift task that awaits a `WithApproov` method, the request is canceled, and the method throws the cancellation error of `URLSession`.
-- A task that your app cancels reports the cancellation, also after an earlier task to the same host failed the connection check.
+- A task that your app cancels reports the cancellation, also if a connection to the same host failed the check before the task started.
 - A later change to the `URLSessionConfiguration` object of your app has no effect on a session that exists.
 - A task that the package cannot process gives `ApproovError.permanentError` on the delegate queue, to the completion handler or to your delegate.
 - When a server redirects a download from resume data, the package removes the token, trace, status and signature headers, `Content-Digest` and each substitution header. It adds no protection to the redirected request.

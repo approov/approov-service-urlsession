@@ -13,7 +13,7 @@ A request sent through an [ApproovURLSession](#approovurlsession) gets what [wha
 A request that fails gives its error once: to the completion handler, the `async` caller, the publisher or `urlSession(_:task:didCompleteWithError:)` of your delegate. It fails alone. The session and its other tasks are not affected. These errors come from the package:
 
 * An `ApproovError.networkingError` or `ApproovError.fetchStatusError` when the [request decider](#setrequestdecider) of your app stops the request.
-* A `URLError` with the code `.serverCertificateUntrusted` when the connection fails the Approov connection check.
+* A `URLError` with the code `.serverCertificateUntrusted` when the connection fails the Approov connection check. `URLSession` does not tell which tasks a failed connection was for. So a task that did not send its request yet can also get this error when your app cancels it. This occurs only if a connection of the session to the same host and port failed the check while the task was in progress.
 * A `URLError` with the code `.cancelled` when your app cancels the task while the package processes its request. The package also cancels a task whose `task.delegate` would [decide server trust or redirects](ADVANCED.md#custom-authentication-challenges).
 * A `URLError` with the code `.unknown` when a token or trace ID from the SDK has a character that a header cannot carry. The message names the header and never quotes the value.
 * An `ApproovError.permanentError` when a library wraps the task in an object that hides it from the package.
