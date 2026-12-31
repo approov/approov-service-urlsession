@@ -1,8 +1,8 @@
 # Advanced Options
 
-The `approov-service-urlsession` package works through an `ApproovURLSession`. After you call `initialize` with your Approov config string, the package adds an Approov token to each request to your API domains. The token is a signed JWT that provides proof of attestation, which your backend can check.
+The `approov-service-urlsession` package works through a session from `ApproovService.makeSession`. After you call `initialize` with your Approov config string, the package adds an Approov token to each request to your API domains. The token is a signed JWT that provides proof of attestation, which your backend can check.
 
-A standard integration of the Approov Package for URLSession needs nothing from this document. You add the dependency, initialize, and use an `ApproovURLSession`, as the [README](README.md) shows. The options below change the defaults. You can find every method used in this document in [REFERENCE.md](REFERENCE.md).
+A standard integration of the Approov Package for URLSession needs nothing from this document. You add the dependency, initialize, and make your session with `makeSession`, as the [README](README.md) shows. The options below change the defaults. You can find every method used in this document in [REFERENCE.md](REFERENCE.md).
 
 | What you need | Read |
 | :--- | :--- |
@@ -72,13 +72,13 @@ ApproovService.setRequestDecider { outcome in
 }
 ```
 
-The package does not send a request that the function stops. Your app receives `ApproovError.networkingError` for a network status, and `ApproovError.fetchStatusError` for every other status. Both carry the token fetch status, also when that status is `SUCCESS`:
+The package does not send a request that the function stops. Your app receives a `URLError`. Its code is `.networkConnectionLost` for a network status, and `.unknown` for every other status. `userInfo["status"]` is the name of the token fetch status, also when that status is `SUCCESS`:
 
 ```swift
 do {
-    let (data, response) = try await session.dataWithApproov(for: request)
+    let (data, response) = try await session.data(for: request)
     // ...
-} catch let error as ApproovError where error.tokenFetchStatus == .poorNetwork {
+} catch let error as URLError where error.userInfo["status"] as? String == "POOR_NETWORK" {
     // offer the user a retry
 }
 ```
@@ -177,7 +177,7 @@ do {
 
 In bypass mode, and before any `initialize`, requests go out with no Approov processing. There is no token, signature, secure string or Approov connection check. The methods that call the SDK throw `ApproovError.permanentError` without calling it. This can happen when another SDK, an app extension or a background task sends a request before your app calls `initialize`.
 
-You can also use bypass mode as a feature flag, or while your app fetches the Approov config string remotely. A later `initialize` with the Approov config string turns Approov on. An `ApproovURLSession` you already created protects its requests from then on, and sends them on new connections. Once protection is on, the package ignores an `initialize` with an empty string.
+You can also use bypass mode as a feature flag, or while your app fetches the Approov config string remotely. A later `initialize` with the Approov config string turns Approov on. A session that you already made protects its requests from then on, and sends them on new connections. Once protection is on, the package ignores an `initialize` with an empty string.
 
 `initialize` never resets your configuration. This covers the header names and the prefix, the binding header, the substitutions and the exclusions. It also covers the request decider, the signing switch and the logging level. Configure immediately next to `initialize`. You can also configure before it. A setting applies to requests that the package processes after you make it.
 
@@ -238,13 +238,13 @@ An excluded request makes no token fetch, so it does not bring new pins to the a
 
 ## Connection validation
 
-An `ApproovURLSession` checks the TLS connection to each domain you added to Approov. It checks against the certificate public keys configured for the domain. For a domain with none defined, it uses the Managed Trust Roots. The OS first evaluates the certificate chain. The package then compares the public key of each certificate in that chain with the keys for the domain.
+A session from `makeSession` checks the TLS connection to each domain you added to Approov. It checks against the certificate public keys configured for the domain. For a domain with none defined, it uses the Managed Trust Roots. The OS first evaluates the certificate chain. The package then compares the public key of each certificate in that chain with the keys for the domain.
 
 The Approov token is a bearer token: whoever copies it can use it until it expires. The connection check stops an intercepting party from reading the token and the secure strings. An app that does not pin a domain can use [message signing](#message-signing) instead, if its backend checks the signatures. Signing does not hide the secure strings, the credentials of the user or the response. It does not stop an exact copy of a request in the 15 seconds before the signature expires. It does not cover a body without a `Content-Digest`.
 
 A request whose connection fails the check fails with `NSURLErrorServerCertificateUntrusted`. A failure logs an error that names the host, such as `ApproovService: pin verification failed for api.example.com with no match for 2 pins`.
 
-The package reads the pins after every token fetch. When they change, later tasks of the session use new connections, which the package checks against the new pins. Tasks in progress complete on their connections. The task whose own token fetch brings the new pins is already in progress, so it can still use an open connection. The package also reads the pins after each new initialization, and later tasks then use new connections. Once protection is on, an `initialize` with the same values changes nothing.
+The package reads the pins after every token fetch. When they change, later tasks of the session use new connections, which the package checks against the new pins. Requests that are already sent complete on their connections. The request whose own token fetch brings the new pins uses a new connection. The package also reads the pins after each new initialization, and later tasks then use new connections. Once protection is on, an `initialize` with the same values changes nothing.
 
 In these cases the connection relies on the trust of the operating system alone:
 
@@ -256,20 +256,27 @@ In these cases the connection relies on the trust of the operating system alone:
 
 ### Custom authentication challenges
 
-The package answers server trust challenges. Every other challenge, such as a client certificate or HTTP authentication, goes to your delegate. Give the delegate to the session, or to a `WithApproov` method, and implement `urlSession(_:didReceive:completionHandler:)`. A challenge for the connection, such as a client certificate, reaches only that method, never `urlSession(_:task:didReceive:completionHandler:)`, because the package decides server trust there.
+The package answers server trust challenges. Every other challenge, such as a client certificate or HTTP authentication, goes to your delegates, as with any `URLSession`:
 
-While Approov protection is on, the package cancels a task before it connects if its `task.delegate` implements one of these methods:
+* A challenge for one request, such as HTTP Basic, goes to `urlSession(_:task:didReceive:completionHandler:)`. The delegate of the task gets it first, and then the delegate of the session.
+* A challenge for the connection, such as a client certificate, goes to `urlSession(_:didReceive:completionHandler:)`. If neither delegate has this method, it goes to the method for a task.
 
-* `urlSession(_:didReceive:completionHandler:)`
-* `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)`
+The delegate of a task never gets a server trust challenge. In [bypass mode](#initialization), the delegate of the session gets it.
 
-That delegate would decide server trust or redirects instead of the package. Pass that delegate to the session initializer or to a `WithApproov` method instead.
+Some tasks do not go through the protection of the package. These are a WebSocket task, a task of a background session, and each task on watchOS. For such a task, `URLSession` asks the delegate of the task before the package. So while Approov protection is on, the package cancels the task before it connects, and logs an error that names the host. It does this in two cases:
+
+* The delegate of the task implements `urlSession(_:didReceive:completionHandler:)`, so it would decide server trust.
+* On watchOS and in a background session, the request is from [signRequest](REFERENCE.md#signrequest) and the delegate of the task implements `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)`.
+
+Give that delegate to `makeSession` instead.
 
 ## Redirects
 
 The package processes each redirect as a new request for its target, also if it changed nothing in the first request. It builds that request from the request as your app wrote it, with the URL, method and body of the redirect. It leaves out each header that `URLSession` does not send to the target, such as `Authorization`. The token, the signatures and the secure strings of the first request never reach the target.
 
-Your redirect delegate gets this request first, without the changes of the package. The package then processes the request that your delegate returns, with its own token fetch and signatures. It never changes the URL of the target.
+Your redirect delegate gets this request first, without the changes of the package. This is the delegate of the task, or else the delegate of the session. The package then processes the request that your delegate returns, with its own token fetch and signatures. It never changes the URL of the target.
+
+On watchOS, the package removes from a redirect what `signRequest` added, and adds nothing to it.
 
 After a 307 or 308, the target receives the complete body. It gets a `Content-Digest` if the first request had one.
 
@@ -279,15 +286,28 @@ If the request decider stops a redirect, your app gets that error, not the redir
 
 | What you use | What the server receives | What you can use instead |
 | :--- | :--- | :--- |
-| A background session, from `URLSessionConfiguration.background(withIdentifier:)` | Nothing from the package, and your app gets no error. The connection is checked only while your app runs. Your app crashes if it uses a completion handler or a `WithApproov` method, because `URLSession` does not support completion handlers in a background session. | An `ApproovURLSession` with a `.default` or `.ephemeral` configuration |
-| An `async` method of `URLSession` itself on an `ApproovURLSession`, such as `data(for:)` or `bytes(for:)` | Nothing. `URLSession` does not support these methods on a subclass, and your app crashes. | The [WithApproov methods](REFERENCE.md#async-methods) |
-| `ApproovURLSession.shared` | The request as your app wrote it. This is the plain shared `URLSession`, without protection. | An `ApproovURLSession` that your app creates |
-| An upload task from resume data, or a stream task | Nothing. The package does not support these tasks, and your app crashes. | A new upload task |
+| A session on watchOS | The request as your app wrote it. The connection is checked. A redirect gets nothing from the package. | [signRequest](REFERENCE.md#signrequest) immediately before each request |
+| A background session, from `URLSessionConfiguration.background(withIdentifier:)` | The request as your app wrote it. `makeSession` logs an error. The connection is checked only while your app runs. | A session with a `.default` or `.ephemeral` configuration |
+| `URLSession.shared`, or a session that your app creates without `makeSession` | The request as your app wrote it. The connection is not checked. | A session from `makeSession` |
+| An upload task from resume data, or a stream task | Nothing from the package | A new upload task |
 | A WebSocket task | The upgrade request as your app wrote it, with no token and no secure string. The connection is still checked. | [fetchToken](REFERENCE.md#fetchtoken), and send the token in a header of the upgrade request or in your first message |
-| A download from resume data | The token of the first download, which can be expired. On each redirect, the package removes the token, trace, status and signature headers, `Content-Digest` and each substitution header. It also removes the ones that it added under names that your app changed later. It does not recognize such old names if your app copied the headers of a [signed request](REFERENCE.md#signrequest) into a new request. It adds no protection to the redirected request. | A new download |
+| A download from resume data | A new token and new signatures. On each redirect, the package removes the token, trace, status and signature headers, `Content-Digest` and each substitution header. It adds no protection to the redirected request. | A new download, if the server redirects it |
 | A retry that `URLSession` makes for HTTP authentication | The token and the signatures of the first attempt. The package does not sign the retry again. | An `Authorization` header that your app sets on the request |
 | A request that waits before it is sent, for example with `waitsForConnectivity` | The token and the signatures from before the wait, which can be expired | A new request, when your backend rejects the token |
-| [signRequest](REFERENCE.md#signrequest) with a `URLSession` of another library | The token, the secure strings and the signatures. The package cannot check the connection, or protect a redirect of that request. | An `ApproovURLSession`, if the library lets you give it a session |
+| [signRequest](REFERENCE.md#signrequest) with a `URLSession` of another library | The token, the secure strings and the signatures. The package cannot check the connection, or protect a redirect of that request. | A session from `makeSession`, if the library lets you give it a session |
+
+### Differences from a plain session
+
+A session from `makeSession` is a `URLSession`, but the package sends each request with a second session that your app does not see. On iOS, this causes these differences:
+
+* `task.currentRequest` shows the first URL after a redirect. It never shows the token or the signatures.
+* `task.countOfBytesSent` stays 0. The upload progress that your delegate gets is correct.
+* `session.configuration` shows a protocol class of the package, and no cache. The cache of your configuration works. To clear it, use your own reference to the `URLCache` object. `session.reset` does not clear it.
+* `session.delegate` is an object of the package. It calls your delegate.
+* A delegate of a task gets metrics without the transfer to the server. The delegate of the session gets the complete metrics.
+* A delegate of a task that implements `urlSession(_:dataTask:willCacheResponse:completionHandler:)` can get this call before the response. The package does not ask for `bytes(for:)`.
+
+When the connection check refuses a WebSocket task, or a task on watchOS or in a background session, the delegate of the session gets `.serverCertificateUntrusted`. A completion handler, an `async` method, the delegate of the task and the `receive` method of a WebSocket task get `.cancelled`. The package logs an error that names the host. If your app itself cancels such a task before it sends its request, the delegate can also get `.serverCertificateUntrusted`. This occurs only if a connection of the session to the same host and port failed the check before.
 
 ## Diagnostics
 
@@ -306,7 +326,5 @@ ApproovService: updateRequest api.example.com: {"did":"...","exp":1757400000,"ar
 ```
 
 The line names only the host of the request.
-
-If the error `is sent without Approov protection` appears, `URLSession` did not accept the changes of the package. The request then went out as your app wrote it. This can happen after an OS update, so look for a new version of the package.
 
 To find the reasons behind an `arc`, see [decoding an Attestation Response Code](https://docs.approov.io/app-integration/frontend/attestation/#decoding-an-attestation-response-code). A [development signing certificate](https://docs.approov.io/operations/app-signing-certificates/development-and-testing/#development-app-signing-certificates) lets debug builds pass attestation.

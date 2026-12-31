@@ -7,7 +7,7 @@
 ![Message Signing](https://img.shields.io/badge/Message%20Signing-RFC%209421-1f6feb)
 ![Build](https://github.com/approov/approov-service-urlsession/actions/workflows/build_and_test.yml/badge.svg)
 
-This package adds [Approov](https://www.approov.io) to an iOS or watchOS app that uses `URLSession`. After you initialize it, the package adds an Approov token to each request that your app sends to your API domains through an `ApproovURLSession`. The token, a signed JWT, provides proof of attestation. Your backend checks it to decide whether to accept or reject the request. A valid token shows that the request came from a genuine, unmodified copy of your app on a device that passed Approov's checks.
+This package adds [Approov](https://www.approov.io) to an iOS or watchOS app that uses `URLSession`. After you initialize it, the package adds an Approov token to each request that your app sends to your API domains through a session from `ApproovService.makeSession`. On watchOS, your app asks for the token of [each request](#making-requests). The token, a signed JWT, provides proof of attestation. Your backend checks it to decide whether to accept or reject the request. A valid token shows that the request came from a genuine, unmodified copy of your app on a device that passed Approov's checks.
 
 The package also checks the TLS connection to each of your API domains. The operating system must trust the connection. The certificate chain must also match the pins of the domain, or else the [Managed Trust Roots](https://docs.approov.io/security-configuration/dynamic-pinning/#managed-trust-roots) of your Approov account. In some cases the package relies on the trust of the operating system alone. [Connection validation](ADVANCED.md#connection-validation) lists them.
 
@@ -22,9 +22,9 @@ You need:
 
 Then follow the steps below. Each step makes the next one possible:
 
-1. [Add the dependency](#adding-the-dependency). This gives your app `ApproovService` and `ApproovURLSession`.
+1. [Add the dependency](#adding-the-dependency). This gives your app `ApproovService`.
 2. [Initialize](#initializing) `ApproovService` with your Approov config string. This turns on Approov protection.
-3. [Make your requests](#making-requests) through an `ApproovURLSession`. Your requests to your API domains then carry a token.
+3. [Make your requests](#making-requests) through a session from `makeSession`. Your requests to your API domains then carry a token.
 4. [Look in the debug log](ADVANCED.md#diagnostics) to see that each request gets a token.
 5. [Register your app and check tokens on your backend](#next-steps). Until your backend checks the token, your API is not protected.
 
@@ -81,7 +81,7 @@ Next, [initialize the package](#initializing).
 
 ## INITIALIZING
 
-Initialize `ApproovService` once, when your app starts, with your Approov config string. Do this before your app sends its first request, for example in `application(_:didFinishLaunchingWithOptions:)`. If your app sends a request through an `ApproovURLSession` before `initialize`, the request goes out without Approov protection.
+Initialize `ApproovService` once, when your app starts, with your Approov config string. Do this before your app sends its first request, for example in `application(_:didFinishLaunchingWithOptions:)`. If your app sends a request through a session from `makeSession` before `initialize`, the request goes out without Approov protection.
 
 ```swift
 import ApproovURLSessionPackage
@@ -111,29 +111,38 @@ It looks like this made-up example: `#your-account#AbCdEfGh0123456789AbCdEfGh012
 
 The Approov config string is the same for every app in your account, and it is not a secret. You can keep it in your source code or deliver it with your app's configuration. The whole value must reach the app unchanged, including its punctuation.
 
-When the package is initialized, [make your requests](#making-requests) through an `ApproovURLSession`.
+When the package is initialized, [make your requests](#making-requests) through a session from `makeSession`.
 
 ## MAKING REQUESTS
 
-Use an `ApproovURLSession` wherever you would create a `URLSession`. It has the same initializers and task methods:
+Make your session with `ApproovService.makeSession` wherever you would create a `URLSession`. It returns a `URLSession`, so you use its standard methods:
 
 ```swift
-let session = ApproovURLSession(configuration: .default)
+let session = ApproovService.makeSession(configuration: .default)
 let task = session.dataTask(with: URL(string: "https://api.example.com/shapes")!) { data, response, error in
     // ...
 }
 task.resume()
 ```
 
-The `async` methods and the Combine publisher have their own names. Use the `WithApproov` versions:
+The `async` methods and the Combine publisher of `URLSession` work too:
 
 ```swift
-let (data, response) = try await session.dataWithApproov(for: request)
+let (data, response) = try await session.data(for: request)
 ```
 
-Do not call the `async` methods of `URLSession` itself, such as `data(for:)`, on an `ApproovURLSession`. `URLSession` does not support them on a subclass, and your app crashes. A background session gets no protection. See [what the package does not support](ADVANCED.md#what-the-package-does-not-support).
+Keep one session for the whole life of your app. You can also give the session to a library that accepts a `URLSession`. If a library owns its own `URLSession`, call [signRequest](REFERENCE.md#signrequest) to get a protected copy of a request.
 
-If a library owns its own `URLSession`, call [signRequest](REFERENCE.md#signrequest) to get a protected copy of a request.
+On watchOS, the session checks the connections but does not add a token. Call `signRequest` immediately before each request:
+
+```swift
+let session = ApproovService.makeSession(configuration: .default)
+// signRequest can need network access, so do not call it from the main thread
+let signed = try ApproovService.signRequest(request)
+let (data, response) = try await session.data(for: signed)
+```
+
+A background session gets no protection. See [what the package does not support](ADVANCED.md#what-the-package-does-not-support).
 
 ## CUSTOMIZING THE BEHAVIOUR
 

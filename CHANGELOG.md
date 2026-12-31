@@ -9,6 +9,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 4.0.0 is a major release. Read the migration list below before you upgrade. Entries marked **Breaking** can need a change in your app or your backend.
 
 ### Migration
+- `ApproovURLSession` is removed. Make each session with `ApproovService.makeSession(configuration:delegate:delegateQueue:)`, which returns a `URLSession`. Change a variable of the type `ApproovURLSession` to `URLSession`.
+- `dataWithApproov`, `uploadWithApproov` and `downloadWithApproov` are removed. Use `data`, `upload` and `download` of `URLSession`, with the same parameters.
+- `dataTaskPublisherWithApproov` and `dataTaskPublisherApproov` are removed. Use `dataTaskPublisher(for:)` of `URLSession`.
+- A request that fails gives a `URLError`, not an `ApproovError`. `signRequest` throws the same errors. Read the token fetch status from `userInfo["status"]`. The code is `.networkConnectionLost` for a network status.
+- `task.currentRequest` shows the request of your app, without the token and the signatures. To see what the package adds, use `setLoggingLevel(.debug)` or look at the request on your backend.
+- On watchOS, a session adds nothing to a request. Call `signRequest` immediately before each request.
 - The package no longer fails a request for a fetch status by default. To stop a request for each status that the 3.7.x default stopped, set this request decider:
 
   ```swift
@@ -31,12 +37,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - `updateRequestWithApproov`, `ApproovUpdateResponse` and `ApproovFetchDecision` are removed. Use `signRequest`, which returns the request or throws.
 - `ApproovRequestMutations` is removed, with the mutator that used it.
 - `setApproovHeader`, `getApproovTokenHeader`, `setApproovTraceIDHeader` and `getApproovTraceIDHeader` are removed. Use `setTokenHeader`, `getTokenHeader`, `setTraceIDHeader` and `getTraceIDHeader`.
-- `dataTaskPublisherApproov` is removed. Use `dataTaskPublisherWithApproov`, which now returns only the publisher.
 - `ApproovSessionTaskObserver` is removed, with its `enableLogging`. For the log lines of each task, use `setLoggingLevel(.debug)`.
 - `ApproovError.initializationFailure` and `ApproovError.configurationError` are removed. `initialize` throws the error of the SDK. A configuration method logs an error and does not throw.
 - `setDevKey`, `setDataHashInToken` and `getDeviceID` now throw, so call them with `try`.
 - A `switch` over `ApproovError` needs the new case `fetchStatusError`, and `networkingError` has a second value, the status.
-- After the pins change, a new task can have the `taskIdentifier` of an earlier task of the same `ApproovURLSession`. If your app or a library uses `taskIdentifier` as a key, use `ApproovURLSession.taskID(for:)` or the task itself.
 - Code of your own that uses the Approov SDK status `.mitmDetected` uses `.untrustedNetwork`.
 
 ### Changed
@@ -58,28 +62,29 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - **Breaking:** If no signature can be produced, the `Signature`, `Signature-Input` and `Content-Digest` headers of your app stay on the request.
 - **Breaking:** A connection uses OS trust when the SDK cannot give the pins, or when a pin is not the base64 form of a SHA-256 hash. The package logs an error that names the host.
 - **Breaking:** An excluded request is not checked against the pins. The package matches the exclusions against `https://host:port` for this, so an exclusion for only some paths does not remove the check.
-- **Breaking:** The delegate of an `ApproovURLSession` gets that session in its callbacks, not an internal `URLSession`.
-- **Breaking:** `dataTaskPublisherWithApproov(for:)` returns one `AnyPublisher<URLSession.DataTaskPublisher.Output, Error>`. It processes the request when a subscriber asks for data, and gives an error of the package to the subscriber.
-- If `URLSession` does not accept the protected request, the request goes out as your app wrote it, and the package logs an error that names the host.
+- **Breaking:** `ApproovService.makeSession` replaces `ApproovURLSession`. It returns a `URLSession` whose standard methods are protected, also `data(for:)`, `bytes(for:)` and `dataTaskPublisher(for:)`. Your delegate gets this session in its callbacks.
+- **Breaking:** A request that the package fails gives a `URLError`. `userInfo["status"]` is the name of the token fetch status.
+- **Breaking:** On watchOS, a session from `makeSession` checks the connections and adds nothing to a request. A redirect gets nothing that `signRequest` added.
 - **Breaking:** The package processes each redirect as a new request for its target, also if it changed nothing in the first request.
 - **Breaking:** The package never changes the URL of a redirect target. It substitutes query parameters only if the URL is equal to the URL that your app wrote.
 - The package reads the pins after every token fetch, and after a secure string or custom JWT fetch that reports a configuration change.
-- When the pins change, later tasks of an `ApproovURLSession` use new connections. This is also the case after each new initialization, or when your app removes an exclusion. Tasks in progress complete.
-- `ApproovURLSession.taskID(for:)` gives a task a `UUID` that no other task has.
+- When the pins change, later requests of a session use new connections. This is also the case after each new initialization, or when your app removes an exclusion. Requests that are already sent complete.
+- The delegate of a task can decide redirects and HTTP authentication. It never decides server trust for a request that the package protects.
 - A missing account signature gives a debug log line only, if the token has no `mskid` claim.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
 - When your app sends a protected request again with a changed URL, the package first puts each placeholder back into the query.
 - A header of the request counts before one of the session configuration, whatever the case of their names.
 - The package does not look for query parameters in the fragment of a URL.
 - A task that your app cancels while the package processes its request fails with `URLError.cancelled`, and the package makes no more fetches for it.
-- When your app cancels the Swift task that awaits a `WithApproov` method, the request is canceled, and the method throws the cancellation error of `URLSession`.
-- A task that your app cancels reports the cancellation, also if a connection to the same host failed the check before the task started.
+- When your app cancels the Swift task that awaits a request, the request is canceled, and the method throws the cancellation error of `URLSession`.
+- A refused connection gives `.serverCertificateUntrusted` only to the task that needed it. A task that your app cancels reports the cancellation.
 - A later change to the `URLSessionConfiguration` object of your app has no effect on a session that exists.
-- A task that the package cannot process gives `ApproovError.permanentError` on the delegate queue, to the completion handler or to your delegate.
-- When a server redirects a download from resume data, the package removes the token, trace, status and signature headers, `Content-Digest` and each substitution header. It adds no protection to the redirected request.
+- The time of the token fetch does not count for the timeout of a request.
+- A download from resume data gets a new token and new signatures. When a server redirects it, the package removes the token, trace, status and signature headers, `Content-Digest` and each substitution header. It adds no protection to the redirected request.
 - The log line for a secure string substitution includes the rejection reasons. The outcomes of `fetchSecureString` and `fetchCustomJWT` are logged at the debug level.
 
 ### Added
+- `makeSession(configuration:delegate:delegateQueue:)` makes a `URLSession` that the package protects.
 - `setRequestDecider(_:)` sets a function that decides, for each request, if it goes ahead. The function gets the host, the token fetch status, the ARC and the status of each secure string that the package looked up.
 - `setMessageSigningEnabled(_:)` turns message signing on or off, and `isMessageSigningEnabled()` returns the setting.
 - `ApproovError.tokenFetchStatus` returns the fetch status that caused the error, or `nil`.

@@ -8,21 +8,25 @@ import ApproovURLSessionPackage
 
 ## Requests and errors
 
-A request sent through an [ApproovURLSession](#approovurlsession) gets what [what each request carries](ADVANCED.md#what-each-request-carries) describes. When its token fetch returns a failure status, it goes ahead, unless the [request decider](#setrequestdecider) of your app stops it.
+A request sent through a session from [makeSession](#makesession) gets what [what each request carries](ADVANCED.md#what-each-request-carries) describes. When its token fetch returns a failure status, it goes ahead, unless the [request decider](#setrequestdecider) of your app stops it.
 
-A request that fails gives its error once: to the completion handler, the `async` caller, the publisher or `urlSession(_:task:didCompleteWithError:)` of your delegate. It fails alone. The session and its other tasks are not affected. These errors come from the package:
+A request that fails gives its error once: to the completion handler, the `async` caller, the publisher or `urlSession(_:task:didCompleteWithError:)` of your delegate. It fails alone. The session and its other tasks are not affected. Each error of the package is a `URLError`:
 
-* An `ApproovError.networkingError` or `ApproovError.fetchStatusError` when the [request decider](#setrequestdecider) of your app stops the request.
-* A `URLError` with the code `.serverCertificateUntrusted` when the connection fails the Approov connection check. `URLSession` does not tell which tasks a failed connection was for. So a task that did not send its request yet can also get this error when your app cancels it. This occurs only if a connection of the session to the same host and port failed the check while the task was in progress.
-* A `URLError` with the code `.cancelled` when your app cancels the task while the package processes its request. The package also cancels a task whose `task.delegate` would [decide server trust or redirects](ADVANCED.md#custom-authentication-challenges).
-* A `URLError` with the code `.unknown` when a token or trace ID from the SDK has a character that a header cannot carry. The message names the header and never quotes the value.
-* An `ApproovError.permanentError` when a library wraps the task in an object that hides it from the package.
+| Cause | Code |
+| :--- | :--- |
+| The connection fails the Approov connection check | `.serverCertificateUntrusted` |
+| Your app cancels the task, also while the package processes its request | `.cancelled` |
+| The [request decider](#setrequestdecider) of your app stops the request, and the status is a network status: `NO_NETWORK`, `POOR_NETWORK` or `UNTRUSTED_NETWORK` | `.networkConnectionLost` |
+| The request decider stops the request, for any other status | `.unknown` |
+| The token or trace ID from the SDK has a character that a header cannot carry. The message names the header and never quotes the value. | `.unknown` |
 
-Read the status from the error, not from its message.
+For the last three, `userInfo["status"]` is the name of the token fetch status, such as `NO_NETWORK`. Read the status from there, not from the message. The message names the host and the status.
+
+For a WebSocket task, and on watchOS, a refused connection can give [another code](ADVANCED.md#differences-from-a-plain-session).
 
 A secure string outcome never fails a request. Signing never fails a request.
 
-`ApproovError` has these cases:
+The methods that call the SDK directly, such as `fetchToken` and `fetchSecureString`, throw an `ApproovError`. `ApproovError` has these cases:
 
 | Case | Meaning |
 | :--- | :--- |
@@ -37,6 +41,22 @@ A secure string outcome never fails a request. Signing never fails a request.
 Every method that calls the Approov SDK first checks [isApproovProtectionEnabled](#isapproovprotectionenabled). While it is `false`, the method throws `ApproovError.permanentError` with the message `<method>: SDK not initialized`, without calling the SDK. These methods are `setDevKey`, `getDeviceID`, `getServerAdjustedCurrentTimeMS`, `setDataHashInToken`, `fetchToken`, `fetchSecureString`, `fetchCustomJWT`, `setInstallAttributes` and `setInstallAttrsInToken`.
 
 A configuration method never throws. If an argument is not valid, it changes nothing and logs one error that names the method. A header name or prefix that a request cannot carry is not valid.
+
+## makeSession
+
+Makes a `URLSession` whose requests the package protects. Use its standard methods, such as `dataTask(with:completionHandler:)`, `data(for:)` and `dataTaskPublisher(for:)`.
+
+```swift
+static func makeSession(configuration: URLSessionConfiguration = .default, delegate: URLSessionDelegate? = nil, delegateQueue: OperationQueue? = nil) -> URLSession
+```
+
+* The parameters are those of `URLSession(configuration:delegate:delegateQueue:)`. The package copies the configuration, so a later change to it has no effect on the session.
+* It never fails. Your app can call it before `initialize`. Requests that your app sends after `initialize` are then protected.
+* When the pins change, or protection turns on, later requests use new connections. Requests that are already sent complete.
+* Keep one session for the whole life of your app. When you do not need a session anymore, invalidate it, as with any `URLSession`.
+* On watchOS and for a background session, it checks the connections and adds nothing to the requests. On watchOS, call [signRequest](#signrequest) immediately before each request.
+
+[What the package does not support](ADVANCED.md#what-the-package-does-not-support) lists the sessions and tasks that get no protection, or only a part of it.
 
 ## initialize
 
@@ -91,7 +111,7 @@ static func setRequestDecider(_ decider: ApproovRequestDecider?)
 
 * The package calls the function once for each request that it processes, after the token fetch and the secure string fetches, and before the signatures. A redirect gets its own call. It calls it only for an `https` request whose token fetch returned `SUCCESS` or `UNPROTECTED_URL`, or a failure status for one of your API domains.
 * It never calls it for `NO_APPROOV_SERVICE`, `BAD_URL` or `UNKNOWN_URL`, or for a failure status for a host that is not one of your API domains. It also never calls it for a request that is not `https`, for an excluded request, before `initialize` or in bypass mode.
-* `.fail` stops the request. Your app receives `ApproovError.networkingError` for a network status and `ApproovError.fetchStatusError` for every other status. Both carry the token fetch status, also when that is `SUCCESS`. The message is `Approov request decision of the app stopped the request to <host>: <status>`.
+* `.fail` stops the request. Your app receives a `URLError` with the code `.networkConnectionLost` for a network status and `.unknown` for every other status. `userInfo["status"]` is the name of the token fetch status, also when that is `SUCCESS`. The message is `Approov request decision of the app stopped the request to <host>: <status>`.
 * Your API domains are the keys of the SDK pin set, not counting the `*` key.
 
 ### ApproovRequestDecider
@@ -320,63 +340,18 @@ static func setInstallAttrsInToken(_ attrs: String) throws
 
 ## signRequest
 
-Processes a request and returns the protected copy, for a library that owns its own `URLSession`.
+Processes a request and returns the protected copy, for watchOS, or for a library that owns its own `URLSession`.
 
 ```swift
 static func signRequest(_ request: URLRequest, sessionConfig: URLSessionConfiguration? = nil) throws -> URLRequest
 ```
 
 * `sessionConfig` is the configuration of the session that sends the request. The package reads its `httpAdditionalHeaders` for token binding and secure strings, and does not add them to the request.
-* It throws the error that the request would fail with in an `ApproovURLSession`. That is an `ApproovError` if your request decider stops it, or a `URLError` for a value that a header cannot carry.
+* It throws the `URLError` that the request would fail with in a session from [makeSession](#makesession): if your request decider stops it, or for a value that a header cannot carry. See [requests and errors](#requests-and-errors).
 * For an excluded URL, before `initialize` and in bypass mode, it returns the request as your app wrote it. If the package protected the request before, it first removes what it added.
-* The package cannot check the connection of that request or protect a redirect of it. Only an `ApproovURLSession` does that.
+* Send the request on a session from [makeSession](#makesession) if you can. That session checks the connection, and a redirect of the request gets nothing that the package added. The package cannot do this for a session of a library. Do not send it on a background session, because `URLSession` follows a redirect there without a question to the package.
 * The signatures expire after 15 seconds, so call it immediately before you send the request.
 * It may need network access, so do not call it from the main thread.
-
-# ApproovURLSession
-
-A `URLSession` that protects the tasks that you create with it. It has the initializers and task methods of `URLSession`. Your session delegate gets the `ApproovURLSession` in its callbacks.
-
-When the pins change, or protection turns on, later tasks use new connections. Your app still sees one session. Methods such as `getAllTasks` and `invalidateAndCancel` cover all its tasks. When you no longer need a session, invalidate it, as with any `URLSession`.
-
-[What the package does not support](ADVANCED.md#what-the-package-does-not-support) lists the sessions and tasks that get no protection, or only a part of it. `ApproovURLSession.shared` is the plain shared `URLSession`, without protection. Upload tasks from resume data and stream tasks are not supported.
-
-## taskID
-
-```swift
-static func taskID(for task: URLSessionTask) -> UUID
-```
-
-Gets an ID that no other task has. It stays the same for the life of the task object, also in the callbacks of your delegate. Your app can call it from any thread. The ID is not kept when your app stops.
-
-Use this ID, or the task itself, as the key for your own data about a task. Do not use `taskIdentifier`, because `URLSession` numbers the tasks again from 1 when the package starts to use new connections. Two tasks of one `ApproovURLSession` can then have the same number. Make sure that a library that you give the session to does not use `taskIdentifier` as a key.
-
-## Async methods
-
-A subclass cannot override the `async` methods of `URLSession`, such as `data(for:)`. If you call one of them on an `ApproovURLSession`, your app crashes. Use these instead:
-
-```swift
-func dataWithApproov(for request: URLRequest, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse)
-func dataWithApproov(from url: URL, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse)
-func uploadWithApproov(for request: URLRequest, fromFile fileURL: URL, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse)
-func uploadWithApproov(for request: URLRequest, from bodyData: Data, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse)
-func downloadWithApproov(for request: URLRequest, delegate: URLSessionTaskDelegate? = nil) async throws -> (URL, URLResponse)
-func downloadWithApproov(from url: URL, delegate: URLSessionTaskDelegate? = nil) async throws -> (URL, URLResponse)
-```
-
-A `delegate` applies to that task only, as with `URLSession`.
-
-If your app cancels the Swift task that awaits one of these methods, the request is canceled. The method then throws the cancellation error of `URLSession`. A request that is canceled before it is sent is not sent.
-
-## dataTaskPublisherWithApproov
-
-Returns a Combine publisher for a request. Use it in place of `dataTaskPublisher(for:)`.
-
-```swift
-func dataTaskPublisherWithApproov(for request: URLRequest) -> AnyPublisher<URLSession.DataTaskPublisher.Output, Error>
-```
-
-The package processes the request when a subscriber asks for data, and not on the thread of the caller. Each subscription sends its own request. If the request fails, the subscriber gets the error. If you cancel the subscription before the request goes out, the package sends nothing.
 
 # Other public types
 
