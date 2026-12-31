@@ -947,9 +947,12 @@ public class ApproovService {
         let text = url.absoluteString
         var restored = ""
         var copied = text.startIndex
+        // the app can write a name in another form, such as when it builds the URL again with URLComponents
+        let decoded = { (name: String) in name.removingPercentEncoding ?? name }
         for occurrence in queryOccurrences(in: text) {
             let digest = queryValueDigest(String(text[occurrence.value]))
-            guard let entry = values.first(where: { $0["name"] == occurrence.name && $0["installed"] == digest }),
+            let name = decoded(occurrence.name)
+            guard let entry = values.first(where: { $0["name"].map(decoded) == name && $0["installed"] == digest }),
                   let written = entry["app"] else {
                 continue
             }

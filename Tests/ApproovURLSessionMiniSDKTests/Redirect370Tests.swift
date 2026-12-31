@@ -514,4 +514,18 @@ final class Redirect370Tests: XCTestCase {
         XCTAssertNotNil(failure, "a task delegate decided a redirect the package must protect")
         XCTAssertNil(delegate.seen, "the request was sent")
     }
+
+    func testAPlaceholderIsRestoredAfterTheAppWritesTheParameterNameInAnotherForm() throws {
+        ApproovService.addSubstitutionQueryParam(key: "%6B")
+        let request = URLRequest(url: try XCTUnwrap(URL(string: base + "/a?%6B=own-key")))
+        var retry = try ApproovService.signRequest(request)
+        XCTAssertEqual(retry.url?.query, "%6B=secret-value")
+        var parts = try XCTUnwrap(URLComponents(url: try XCTUnwrap(retry.url), resolvingAgainstBaseURL: false))
+        parts.host = "other.example.test"
+        parts.queryItems = try XCTUnwrap(parts.queryItems) + [URLQueryItem(name: "retry", value: "1")]
+        retry.url = try XCTUnwrap(parts.url)
+        ApproovService.addExclusionURLRegex(urlRegex: #"^https://other\.example\.test/"#)
+        let result = try ApproovService.signRequest(retry)
+        XCTAssertEqual(result.url?.query, "k=own-key&retry=1")
+    }
 }
