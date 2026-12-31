@@ -616,4 +616,31 @@ final class Pins400Tests: XCTestCase {
         while recorder.completed.count < identifiers.count && Date() < limit { usleep(5000) }
         XCTAssertEqual(recorder.completed.sorted(), identifiers)
     }
+
+    func testARefusalDoesNotChangeTheErrorOfATaskWhoseRequestIsNotReady() throws {
+        setPins([otherPin], host: "slow.example.test")
+        try initialize()
+        _ = try ApproovService.fetchToken(url: "https://slow.example.test")
+        let session = ApproovURLSession(configuration: slowConfiguration())
+        defer { session.invalidateAndCancel() }
+        let underlying = session.pinnedURLSession
+        let first = try startSlowTask(session)
+        ApproovService.setBindingHeader(header: "X-User")
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "https://slow.example.test/waiting")))
+        request.setValue("user", forHTTPHeaderField: "X-User")
+        let done = expectation(description: "app cancellation")
+        let waiting = session.dataTask(with: request) { _, _, error in
+            XCTAssertEqual((error as NSError?)?.code, NSURLErrorCancelled)
+            done.fulfill()
+        }
+        XCTAssertTrue(session.pinnedURLSession === underlying)
+        // The waiting task cannot have reached TLS when the session rejects the other connection.
+        ApproovService.bindingLock.lock()
+        defer { ApproovService.bindingLock.unlock() }
+        waiting.resume()
+        XCTAssertFalse(try accepts(host: "slow.example.test", in: underlying))
+        first.cancel()
+        waiting.cancel()
+        wait(for: [done], timeout: 5)
+    }
 }

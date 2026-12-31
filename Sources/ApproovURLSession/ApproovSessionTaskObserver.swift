@@ -367,7 +367,6 @@ class ApproovSessionTaskObserver: NSObject {
         }
         registration.processing = true
         registrationsLock.unlock()
-        PinningURLSessionDelegate.noteStart(of: task)
 
         task.suspend()
 
@@ -393,6 +392,7 @@ class ApproovSessionTaskObserver: NSObject {
         // pipeline does not process it: fetching a token for a wss:// URL fails with "bad url", and
         // a download from resume data sends the request in that data. Resume and leave it alone.
         if registration.guardOnly {
+            PinningURLSessionDelegate.noteStart(of: task)
             finish(task, registration)
             task.resume()
             return
@@ -413,6 +413,8 @@ class ApproovSessionTaskObserver: NSObject {
                     isCancelled: { ApproovSessionTaskObserver.isCancelled(task) }
                 )
                 ApproovSessionTaskObserver.update(task, from: currentRequest, to: protected)
+                // until now the task has no connection, so a refusal before this is not its own
+                PinningURLSessionDelegate.noteStart(of: task)
                 // finished once the request is updated, so a resume held meanwhile sends the protected request
                 self.finish(task, registration)
                 self.resumeIfSuspended(task)

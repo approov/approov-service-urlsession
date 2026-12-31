@@ -826,7 +826,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     }
 
     /**
-     * Notes that a task starts, because only a connection that is refused later can be its own.
+     * Notes that a task starts to send its request, because only a connection that is refused later can be its own.
      *
      * @param task is the task
      */
@@ -885,7 +885,7 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
         guard let host = failingURL?.host else {
             return error
         }
-        // a task that never started has no connection
+        // a task whose request was never ready has no connection
         guard let task, let start = objc_getAssociatedObject(task, &startKey) as? Int,
               let refusals = objc_getAssociatedObject(task, &refusalsKey) as? Refusals,
               objc_getAssociatedObject(task, &sentKey) as? Bool != true else {
