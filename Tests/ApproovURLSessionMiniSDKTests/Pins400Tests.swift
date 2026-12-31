@@ -61,6 +61,14 @@ private final class SlowProtocol: URLProtocol {
         }
     }
 
+    // ends the requests as URLSession does when it cancels their connection
+    static func cancelAll() {
+        lock.lock(); let all = waiting; waiting = []; lock.unlock()
+        for item in all {
+            item.client?.urlProtocol(item, didFailWithError: URLError(.cancelled, userInfo: [NSURLErrorFailingURLErrorKey: item.request.url as Any]))
+        }
+    }
+
     static var waitingCount: Int { lock.lock(); defer { lock.unlock() }; return waiting.count }
 
     override class func canInit(with request: URLRequest) -> Bool { return request.url?.host == "slow.example.test" }
@@ -676,6 +684,24 @@ final class Pins400Tests: XCTestCase {
         first.cancel()
         waiting.cancel()
         wait(for: [done], timeout: 5)
+    }
+
+    // URLSession ends a suspended task too when its connection is refused, so this is not a cancellation by the app
+    func testARefusalWhileATaskIsSuspendedIsAnUntrustedCertificate() throws {
+        setPins([otherPin], host: "slow.example.test")
+        try initialize()
+        _ = try ApproovService.fetchToken(url: "https://slow.example.test")
+        let session = ApproovURLSession(configuration: slowConfiguration())
+        defer { session.invalidateAndCancel() }
+        let done = expectation(description: "refused")
+        var code: Int?
+        let task = try startSlowTask(session) { code = ($0 as NSError?)?.code; done.fulfill() }
+        task.suspend()
+        XCTAssertEqual(task.state, .suspended)
+        XCTAssertFalse(try accepts(host: "slow.example.test", in: session.pinnedURLSession))
+        SlowProtocol.cancelAll()
+        wait(for: [done], timeout: 10)
+        XCTAssertEqual(code, NSURLErrorServerCertificateUntrusted)
     }
 
     func testEachThreadGetsTheSameTaskID() throws {

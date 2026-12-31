@@ -785,7 +785,8 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
     /**
      * Records that the pin check refused a connection. Each task that can wait for it is marked, so that its
      * cancellation can be reported as an untrusted certificate. A task that the app cancelled before, or whose
-     * request is not ready, is not marked. The challenge does not tell which tasks wait.
+     * request is not ready, is not marked. A suspended task is marked, because URLSession ends it too when its
+     * connection is refused. The challenge does not tell which tasks wait.
      *
      * @param session is the underlying session of the connection
      * @param host is the host of the connection
