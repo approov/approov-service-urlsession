@@ -290,9 +290,11 @@ final class Pins400Tests: XCTestCase {
         let recorder = Recorder()
         let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
+        // read first, because the token fetch of the task can move later tasks to a new session
+        let own = session.pinnedURLSession
         let task = try startSlowTask(session)
         // URLSession cancels a task whose connection the package refuses
-        XCTAssertFalse(try accepts(host: "slow.example.test", in: session.pinnedURLSession))
+        XCTAssertFalse(try accepts(host: "slow.example.test", in: own))
         task.cancel()
         let limit = Date() + 10
         while recorder.events.isEmpty && Date() < limit { usleep(5000) }
@@ -310,6 +312,7 @@ final class Pins400Tests: XCTestCase {
                 let recorder = Recorder()
                 let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
                 defer { session.invalidateAndCancel() }
+                let own = session.pinnedURLSession
                 var code: Int?
                 let done = expectation(description: name)
                 let task: URLSessionDataTask
@@ -320,7 +323,7 @@ final class Pins400Tests: XCTestCase {
                     task = try startSlowTask(session)
                 }
                 XCTAssertFalse(try accepts(host: "slow.example.test", port: isOtherSession ? 443 : 8443,
-                                           in: (isOtherSession ? other : session).pinnedURLSession), name)
+                                           in: isOtherSession ? other.pinnedURLSession : own), name)
                 task.cancel()
                 wait(for: [done], timeout: 10)
                 XCTAssertEqual(code, NSURLErrorCancelled, name)
