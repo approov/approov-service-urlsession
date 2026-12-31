@@ -74,12 +74,14 @@ private final class Recorder: NSObject, URLSessionDataDelegate {
     var events: [String] = []
     var sessions: [URLSession] = []
     var onInvalid: (() -> Void)?
+    var onComplete: ((Error?) -> Void)?
 
     private func add(_ event: String, _ session: URLSession) {
         lock.lock(); events.append(event); sessions.append(session); lock.unlock()
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         add(error == nil ? "complete" : "error \((error! as NSError).code)", session)
+        onComplete?(error)
     }
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
         add("invalid", session)
@@ -136,12 +138,12 @@ final class Pins400Tests: XCTestCase {
     }
 
     // tells if the package accepts a connection to a server with the test certificate
-    private func accepts(host: String? = nil, port: Int = 443, file: StaticString = #filePath, line: UInt = #line) throws -> Bool {
+    private func accepts(host: String? = nil, port: Int = 443, in session: URLSession = .shared, file: StaticString = #filePath, line: UInt = #line) throws -> Bool {
         let challenge = URLAuthenticationChallenge(protectionSpace: try TestProtectionSpace(host: host ?? self.host, port: port),
                                                    proposedCredential: nil, previousFailureCount: 0, failureResponse: nil,
                                                    error: nil, sender: TestSender())
         var result: URLSession.AuthChallengeDisposition?
-        PinningURLSessionDelegate(with: nil).urlSession(.shared, didReceive: challenge) { disposition, _ in result = disposition }
+        PinningURLSessionDelegate(with: nil).urlSession(session, didReceive: challenge) { disposition, _ in result = disposition }
         return try XCTUnwrap(result, file: file, line: line) == .useCredential
     }
 
@@ -152,9 +154,10 @@ final class Pins400Tests: XCTestCase {
     }
 
     // starts a task that the server does not answer yet
-    private func startSlowTask(_ session: URLSession) throws -> URLSessionDataTask {
+    private func startSlowTask(_ session: URLSession, handler: ((Error?) -> Void)? = nil) throws -> URLSessionDataTask {
         let count = SlowProtocol.waitingCount
-        let task = session.dataTask(with: try XCTUnwrap(URL(string: "https://slow.example.test/\(count)")))
+        let url = try XCTUnwrap(URL(string: "https://slow.example.test/\(count)"))
+        let task = handler.map { handler in session.dataTask(with: url) { _, _, error in handler(error) } } ?? session.dataTask(with: url)
         task.resume()
         let limit = Date() + 10
         while SlowProtocol.waitingCount == count && Date() < limit { usleep(5000) }
@@ -289,11 +292,40 @@ final class Pins400Tests: XCTestCase {
         defer { session.invalidateAndCancel() }
         let task = try startSlowTask(session)
         // URLSession cancels a task whose connection the package refuses
-        XCTAssertFalse(try accepts(host: "slow.example.test"))
+        XCTAssertFalse(try accepts(host: "slow.example.test", in: session.pinnedURLSession))
         task.cancel()
         let limit = Date() + 10
         while recorder.events.isEmpty && Date() < limit { usleep(5000) }
         XCTAssertEqual(recorder.events.first, "error \(NSURLErrorServerCertificateUntrusted)")
+    }
+
+    func testARefusalOnAnotherPortOrInAnotherSessionDoesNotChangeTheErrorOfATask() throws {
+        setPins([otherPin], host: "slow.example.test")
+        try initialize()
+        let other = ApproovURLSession(configuration: slowConfiguration())
+        defer { other.invalidateAndCancel() }
+        for isOtherSession in [false, true] {
+            for hasHandler in [false, true] {
+                let name = "other session: \(isOtherSession), handler: \(hasHandler)"
+                let recorder = Recorder()
+                let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
+                defer { session.invalidateAndCancel() }
+                var code: Int?
+                let done = expectation(description: name)
+                let task: URLSessionDataTask
+                if hasHandler {
+                    task = try startSlowTask(session) { code = ($0 as NSError?)?.code; done.fulfill() }
+                } else {
+                    recorder.onComplete = { code = ($0 as NSError?)?.code; done.fulfill() }
+                    task = try startSlowTask(session)
+                }
+                XCTAssertFalse(try accepts(host: "slow.example.test", port: isOtherSession ? 443 : 8443,
+                                           in: (isOtherSession ? other : session).pinnedURLSession), name)
+                task.cancel()
+                wait(for: [done], timeout: 10)
+                XCTAssertEqual(code, NSURLErrorCancelled, name)
+            }
+        }
     }
 
     func testPinsReadEarlierAreNotUsedIfTheyCannotBeReadNow() throws {

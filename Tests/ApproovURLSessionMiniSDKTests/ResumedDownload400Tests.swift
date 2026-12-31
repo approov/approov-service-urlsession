@@ -264,7 +264,7 @@ final class ResumedDownload400Tests: XCTestCase {
                 let error = resume(data, in: holding, hasHandler: hasHandler, { task in
                     XCTAssertEqual(HoldingProtocol.started.wait(timeout: .now() + 10), .success)
                     // URLSession cancels a task whose connection the package refuses
-                    if isRefused { PinningURLSessionDelegate.recordRefusal(host: "localhost") }
+                    if isRefused { PinningURLSessionDelegate.recordRefusal(in: holding.pinnedURLSession, host: "localhost", port: Int(port)) }
                     task.cancel()
                 })
                 XCTAssertEqual((error as? URLError)?.code, isRefused ? .serverCertificateUntrusted : .cancelled,

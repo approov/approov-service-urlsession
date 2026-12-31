@@ -159,6 +159,7 @@ public class ApproovURLSession: URLSession {
         completionHandler: ApproovTaskCompletionHandling? = nil,
         guardOnly: Bool = false
     ) {
+        PinningURLSessionDelegate.noteSession(session, of: task)
         ApproovURLSession.taskObserver.observe(
             task: task,
             sessionConfig: urlSessionConfiguration,
