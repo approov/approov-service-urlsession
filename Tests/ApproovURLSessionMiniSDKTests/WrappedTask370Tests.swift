@@ -36,6 +36,7 @@ final class WrappedTask370Tests: XCTestCase {
         let inner = URLSession(configuration: .ephemeral).dataTask(with: url)
         let wrapped = unsafeBitCast(ExposingTaskWrapper(inner), to: URLSessionTask.self)
         XCTAssertTrue(ApproovSessionTaskObserver.observableTask(for: wrapped) === inner)
+        XCTAssertEqual(ApproovURLSession.taskID(for: wrapped), ApproovURLSession.taskID(for: inner))
         inner.cancel()
     }
 

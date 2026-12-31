@@ -73,12 +73,12 @@ private final class Recorder: NSObject, URLSessionDataDelegate {
     let lock = NSLock()
     var events: [String] = []
     var sessions: [URLSession] = []
-    private var createdTasks: [Int] = []
-    private var completedTasks: [Int] = []
-    var created: [Int] { lock.lock(); defer { lock.unlock() }; return createdTasks }
-    private var measuredTasks: [Int] = []
-    var measured: [Int] { lock.lock(); defer { lock.unlock() }; return measuredTasks }
-    var completed: [Int] { lock.lock(); defer { lock.unlock() }; return completedTasks }
+    private var createdTasks: [UUID] = []
+    private var completedTasks: [UUID] = []
+    var created: [UUID] { lock.lock(); defer { lock.unlock() }; return createdTasks }
+    private var measuredTasks: [UUID] = []
+    var measured: [UUID] { lock.lock(); defer { lock.unlock() }; return measuredTasks }
+    var completed: [UUID] { lock.lock(); defer { lock.unlock() }; return completedTasks }
     var onInvalid: (() -> Void)?
     var onComplete: ((Error?) -> Void)?
 
@@ -86,14 +86,14 @@ private final class Recorder: NSObject, URLSessionDataDelegate {
         lock.lock(); events.append(event); sessions.append(session); lock.unlock()
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        lock.lock(); measuredTasks.append(task.taskIdentifier); lock.unlock()
+        lock.lock(); measuredTasks.append(ApproovURLSession.taskID(for: task)); lock.unlock()
     }
     @available(iOS 16.0, macOS 13.0, watchOS 9.0, *)
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
-        lock.lock(); createdTasks.append(task.taskIdentifier); lock.unlock()
+        lock.lock(); createdTasks.append(ApproovURLSession.taskID(for: task)); lock.unlock()
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock(); completedTasks.append(task.taskIdentifier); lock.unlock()
+        lock.lock(); completedTasks.append(ApproovURLSession.taskID(for: task)); lock.unlock()
         add(error == nil ? "complete" : "error \((error! as NSError).code)", session)
         onComplete?(error)
     }
@@ -616,7 +616,7 @@ final class Pins400Tests: XCTestCase {
         try changePins([testPin])
         let second = try startSlowTask(session)
         XCTAssertEqual(Set(tasks(of: session)), [first, second])
-        XCTAssertNotEqual(first.taskIdentifier, second.taskIdentifier)
+        XCTAssertNotEqual(ApproovURLSession.taskID(for: first), ApproovURLSession.taskID(for: second))
     }
 
     func testEachTaskHasItsOwnIdentifierInEveryCallback() throws {
@@ -624,30 +624,30 @@ final class Pins400Tests: XCTestCase {
         let recorder = Recorder()
         let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        var identifiers: [Int] = []
+        var identifiers: [UUID] = []
         for pin in [otherPin, testPin, otherPin] {
             try changePins([pin])
-            for _ in 0..<2 { identifiers.append(try startSlowTask(session).taskIdentifier) }
+            for _ in 0..<2 { identifiers.append(ApproovURLSession.taskID(for: try startSlowTask(session))) }
             let url = try XCTUnwrap(URL(string: "https://slow.example.test/other"))
             for task in [session.downloadTask(with: url), session.uploadTask(with: URLRequest(url: url), from: Data()),
                          session.webSocketTask(with: try XCTUnwrap(URL(string: "wss://slow.example.test/socket")))] {
-                identifiers.append(task.taskIdentifier)
+                identifiers.append(ApproovURLSession.taskID(for: task))
                 task.cancel()
             }
         }
-        // the numbers go up, also in a new underlying session, but some can be left out
-        XCTAssertEqual(identifiers, Array(Set(identifiers)).sorted())
-        XCTAssertEqual(tasks(of: session).filter { $0.state == .running }.map { $0.taskIdentifier }.sorted(),
-                       [0, 1, 5, 6, 10, 11].map { identifiers[$0] })
-        // the app does not see the tasks that the package makes for the numbers
-        XCTAssertTrue(Set(tasks(of: session).map { $0.taskIdentifier }).isSubset(of: identifiers))
+        XCTAssertEqual(Set(identifiers).count, identifiers.count)
+        let active = tasks(of: session).filter { $0.state == .running }
+        XCTAssertEqual(Set(active.map { ApproovURLSession.taskID(for: $0) }),
+                       Set([0, 1, 5, 6, 10, 11].map { identifiers[$0] }))
+        XCTAssertTrue(Set(tasks(of: session).map { ApproovURLSession.taskID(for: $0) }).isSubset(of: identifiers))
         if #available(iOS 16.0, macOS 13.0, watchOS 9.0, *) {
             XCTAssertEqual(recorder.created, identifiers)
         }
         let limit = Date() + 10
         SlowProtocol.answerAll()
         while recorder.completed.count < identifiers.count && Date() < limit { usleep(5000) }
-        XCTAssertEqual(recorder.completed.sorted(), identifiers)
+        XCTAssertEqual(recorder.completed.count, identifiers.count)
+        XCTAssertEqual(Set(recorder.completed), Set(identifiers))
         XCTAssertEqual(Set(recorder.measured), Set(identifiers))
     }
 
@@ -676,5 +676,40 @@ final class Pins400Tests: XCTestCase {
         first.cancel()
         waiting.cancel()
         wait(for: [done], timeout: 5)
+    }
+
+    func testEachThreadGetsTheSameTaskID() throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: try XCTUnwrap(URL(string: "https://slow.example.test/lookup")))
+        let lock = NSLock()
+        var ids = Set<UUID>()
+        DispatchQueue.concurrentPerform(iterations: 64) { _ in
+            let id = ApproovURLSession.taskID(for: task)
+            lock.lock()
+            ids.insert(id)
+            lock.unlock()
+        }
+        XCTAssertEqual(ids, [ApproovURLSession.taskID(for: task)])
+    }
+
+    func testTaskIDsAreUniqueWhenThePinsChangeWhileTasksAreMade() throws {
+        try initialize()
+        let session = ApproovURLSession(configuration: slowConfiguration())
+        defer { session.invalidateAndCancel() }
+        let url = try XCTUnwrap(URL(string: "https://slow.example.test/work"))
+        // each caller has its underlying session, but has not made its task
+        let selected = (0..<101).map { _ in session.pinnedURLSession }
+        try changePins([testPin])
+        let fresh = session.dataTask(with: url)
+        let delayed = selected.map { underlying in
+            let task = underlying.dataTask(with: url)
+            session.observe(task, in: underlying)
+            return task
+        }
+        let all = delayed + [fresh]
+        let ids = all.map { ApproovURLSession.taskID(for: $0) }
+        XCTAssertEqual(Set(ids).count, all.count)
+        XCTAssertEqual(all.map { ApproovURLSession.taskID(for: $0) }, ids)
     }
 }

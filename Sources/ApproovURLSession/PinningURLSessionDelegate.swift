@@ -287,10 +287,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/1411610-urlsession
      */
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        // the app does not know this task
-        if ApproovURLSession.isPlaceholder(task) {
-            return
-        }
         // the app already got the error of a task that the package could not process
         if takeUnprocessed(task, in: session) {
             return
@@ -406,9 +402,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      *  https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/1643148-urlsession
      */
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        if ApproovURLSession.isPlaceholder(task) {
-            return
-        }
         PinningURLSessionDelegate.noteMetrics(metrics, of: task)
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
             delegate.urlSession?(visible(session), task: task, didFinishCollecting: metrics)
@@ -431,11 +424,6 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     @available(iOS 16.0, watchOS 9.0, *)
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
-        // this also comes while the session holds its lock to make the placeholders
-        if ApproovURLSession.isPlaceholder(task) {
-            return
-        }
-        (visible(session) as? ApproovURLSession)?.noteIdentifier(of: task)
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
             delegate.urlSession?(visible(session), didCreateTask: task)
         }

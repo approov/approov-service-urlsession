@@ -337,9 +337,19 @@ static func signRequest(_ request: URLRequest, sessionConfig: URLSessionConfigur
 
 A `URLSession` that protects the tasks that you create with it. It has the initializers and task methods of `URLSession`. Your session delegate gets the `ApproovURLSession` in its callbacks.
 
-When the pins change, or protection turns on, later tasks use new connections. Your app still sees one session. Methods such as `getAllTasks` and `invalidateAndCancel` cover all its tasks, and each task has its own `taskIdentifier`. When you no longer need a session, invalidate it, as with any `URLSession`.
+When the pins change, or protection turns on, later tasks use new connections. Your app still sees one session. Methods such as `getAllTasks` and `invalidateAndCancel` cover all its tasks. When you no longer need a session, invalidate it, as with any `URLSession`.
 
 [What the package does not support](ADVANCED.md#what-the-package-does-not-support) lists the sessions and tasks that get no protection, or only a part of it. `ApproovURLSession.shared` is the plain shared `URLSession`, without protection. Upload tasks from resume data and stream tasks are not supported.
+
+## taskID
+
+```swift
+static func taskID(for task: URLSessionTask) -> UUID
+```
+
+Gets an ID that no other task has. It stays the same for the life of the task object, also in the callbacks of your delegate. Your app can call it from any thread. The ID is not kept when your app stops.
+
+Use this ID, or the task itself, as the key for your own data about a task. Do not use `taskIdentifier`, because `URLSession` numbers the tasks again from 1 when the package starts to use new connections. Two tasks of one `ApproovURLSession` can then have the same number. Make sure that a library that you give the session to does not use `taskIdentifier` as a key.
 
 ## Async methods
 

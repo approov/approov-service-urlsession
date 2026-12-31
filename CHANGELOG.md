@@ -36,6 +36,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - `ApproovError.initializationFailure` and `ApproovError.configurationError` are removed. `initialize` throws the error of the SDK. A configuration method logs an error and does not throw.
 - `setDevKey`, `setDataHashInToken` and `getDeviceID` now throw, so call them with `try`.
 - A `switch` over `ApproovError` needs the new case `fetchStatusError`, and `networkingError` has a second value, the status.
+- After the pins change, a new task can have the `taskIdentifier` of an earlier task of the same `ApproovURLSession`. If your app or a library uses `taskIdentifier` as a key, use `ApproovURLSession.taskID(for:)` or the task itself.
 - Code of your own that uses the Approov SDK status `.mitmDetected` uses `.untrustedNetwork`.
 
 ### Changed
@@ -64,6 +65,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - **Breaking:** The package never changes the URL of a redirect target. It substitutes query parameters only if the URL is equal to the URL that your app wrote.
 - The package reads the pins after every token fetch, and after a secure string or custom JWT fetch that reports a configuration change.
 - When the pins change, later tasks of an `ApproovURLSession` use new connections. This is also the case after each new initialization, or when your app removes an exclusion. Tasks in progress complete.
+- `ApproovURLSession.taskID(for:)` gives a task a `UUID` that no other task has.
 - A missing account signature gives a debug log line only, if the token has no `mskid` claim.
 - A request that is not `https` gets nothing from the package. If its host is not one of your API domains, the package also makes no token fetch.
 - When your app sends a protected request again with a changed URL, the package first puts each placeholder back into the query.

@@ -16,6 +16,7 @@
 
 import Combine
 import Foundation
+import ObjectiveC
 import os.log
 
 // Provides an implementation of URLSession with Approov protection, including dynamic pinning. Methods delegate to an underlying
@@ -37,9 +38,6 @@ public class ApproovURLSession: URLSession {
     private var openSessions: [URLSession]
     private var isEnding = false
 
-    // the highest identifier of a task so far, guarded by sessionsLock
-    private var lastIdentifier = 0
-
     // the count of ApproovPins when the current underlying session was created
     private var connectionGeneration: Int
 
@@ -53,7 +51,6 @@ public class ApproovURLSession: URLSession {
             // the cookies, credentials and cache are objects that the configuration refers to, so they stay
             currentSession = URLSession(configuration: currentSession.configuration, delegate: pinningURLSessionDelegate,
                                         delegateQueue: currentSession.delegateQueue)
-            ApproovURLSession.useIdentifiers(upTo: lastIdentifier, in: currentSession)
             openSessions.append(currentSession)
             connectionGeneration = generation
             ApproovService.log(.debug, "ApproovService: later tasks use new connections")
@@ -61,36 +58,28 @@ public class ApproovURLSession: URLSession {
         return currentSession
     }
 
-    // the URL of a task that only uses an identifier, and that never starts
-    private static let placeholderURL = URL(string: "approov-placeholder:")!
+    // key for the ID of a task, guarded by taskIDLock, as the app and its delegate can ask at the same time
+    private static var taskIDKey: UInt8 = 0
+    private static let taskIDLock = NSLock()
 
     /**
-     * Makes a new underlying session continue the identifiers of the one before. Each URLSession counts its tasks
-     * from 1, but the app sees one session, and it can use the identifier to find its own data for a task. So the
-     * lower identifiers are used for tasks that are cancelled at once. The delegate of the app does not hear of
-     * them. Some more are used, for tasks that another thread makes on the old session at the same time.
+     * Gets an ID that no other task has, and that stays the same for the life of the task object. Use it, or the
+     * task itself, as the key for data about a task. The taskIdentifier of a task is a number in its underlying
+     * session, so it can repeat when later tasks use new connections.
      *
-     * @param last is the highest identifier of a task so far
-     * @param session is the new underlying session
+     * @param task is the task
+     * @return the ID of the task
      */
-    private static func useIdentifiers(upTo last: Int, in session: URLSession) {
-        autoreleasepool {
-            for _ in 0..<(last + 100) {
-                session.dataTask(with: placeholderURL).cancel()
-            }
+    public static func taskID(for task: URLSessionTask) -> UUID {
+        let observed = ApproovSessionTaskObserver.observableTask(for: task) ?? task
+        taskIDLock.lock()
+        defer { taskIDLock.unlock() }
+        if let id = objc_getAssociatedObject(observed, &taskIDKey) as? UUID {
+            return id
         }
-    }
-
-    // tells if a task only uses an identifier
-    static func isPlaceholder(_ task: URLSessionTask) -> Bool {
-        return task.originalRequest?.url == placeholderURL
-    }
-
-    // notes the identifier of a new task
-    func noteIdentifier(of task: URLSessionTask) {
-        sessionsLock.lock()
-        defer { sessionsLock.unlock() }
-        lastIdentifier = max(lastIdentifier, task.taskIdentifier)
+        let id = UUID()
+        objc_setAssociatedObject(observed, &taskIDKey, id as NSUUID, .OBJC_ASSOCIATION_RETAIN)
+        return id
     }
 
     // the underlying sessions that are not invalid, or the last one if all are
@@ -195,8 +184,6 @@ public class ApproovURLSession: URLSession {
         completionHandler: ApproovTaskCompletionHandling? = nil,
         guardOnly: Bool = false
     ) {
-        // for an OS version whose delegate does not hear of a new task
-        noteIdentifier(of: task)
         ApproovURLSession.taskObserver.observe(
             task: task,
             sessionConfig: urlSessionConfiguration,
