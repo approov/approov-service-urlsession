@@ -337,7 +337,7 @@ static func signRequest(_ request: URLRequest, sessionConfig: URLSessionConfigur
 
 A `URLSession` that protects the tasks that you create with it. It has the initializers and task methods of `URLSession`. Your session delegate gets the `ApproovURLSession` in its callbacks.
 
-When the pins change, or protection turns on, later tasks use new connections. Your app still sees one session. Methods such as `getAllTasks` and `invalidateAndCancel` cover all its tasks. When you no longer need a session, invalidate it, as with any `URLSession`.
+When the pins change, or protection turns on, later tasks use new connections. Your app still sees one session. Methods such as `getAllTasks` and `invalidateAndCancel` cover all its tasks, and each task has its own `taskIdentifier`. When you no longer need a session, invalidate it, as with any `URLSession`.
 
 [What the package does not support](ADVANCED.md#what-the-package-does-not-support) lists the sessions and tasks that get no protection, or only a part of it. `ApproovURLSession.shared` is the plain shared `URLSession`, without protection. Upload tasks from resume data and stream tasks are not supported.
 

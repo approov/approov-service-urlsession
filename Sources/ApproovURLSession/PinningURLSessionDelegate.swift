@@ -424,6 +424,8 @@ class PinningURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDel
      */
     @available(iOS 16.0, watchOS 9.0, *)
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        // URLSession calls this before the app has the task
+        (visible(session) as? ApproovURLSession)?.identify(task)
         if let delegate = optionalURLDelegate as? URLSessionTaskDelegate {
             delegate.urlSession?(visible(session), didCreateTask: task)
         }

@@ -73,13 +73,22 @@ private final class Recorder: NSObject, URLSessionDataDelegate {
     let lock = NSLock()
     var events: [String] = []
     var sessions: [URLSession] = []
+    private var createdTasks: [Int] = []
+    private var completedTasks: [Int] = []
+    var created: [Int] { lock.lock(); defer { lock.unlock() }; return createdTasks }
+    var completed: [Int] { lock.lock(); defer { lock.unlock() }; return completedTasks }
     var onInvalid: (() -> Void)?
     var onComplete: ((Error?) -> Void)?
 
     private func add(_ event: String, _ session: URLSession) {
         lock.lock(); events.append(event); sessions.append(session); lock.unlock()
     }
+    @available(iOS 16.0, macOS 13.0, watchOS 9.0, *)
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        lock.lock(); createdTasks.append(task.taskIdentifier); lock.unlock()
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock(); completedTasks.append(task.taskIdentifier); lock.unlock()
         add(error == nil ? "complete" : "error \((error! as NSError).code)", session)
         onComplete?(error)
     }
@@ -568,5 +577,43 @@ final class Pins400Tests: XCTestCase {
         let limit = Date() + 5
         while released != nil && Date() < limit { usleep(10_000) }
         XCTAssertNil(released)
+    }
+
+    func testTaskIdentifiersStayUniqueAfterAPinChange() throws {
+        try initialize()
+        let session = ApproovURLSession(configuration: slowConfiguration())
+        defer { session.invalidateAndCancel() }
+        let first = try startSlowTask(session)
+        try changePins([testPin])
+        let second = try startSlowTask(session)
+        XCTAssertEqual(Set(tasks(of: session)), [first, second])
+        XCTAssertNotEqual(first.taskIdentifier, second.taskIdentifier)
+    }
+
+    func testEachTaskHasItsOwnIdentifierInEveryCallback() throws {
+        try initialize()
+        let recorder = Recorder()
+        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        var identifiers: [Int] = []
+        for pin in [otherPin, testPin, otherPin] {
+            try changePins([pin])
+            for _ in 0..<2 { identifiers.append(try startSlowTask(session).taskIdentifier) }
+            let url = try XCTUnwrap(URL(string: "https://slow.example.test/other"))
+            for task in [session.downloadTask(with: url), session.uploadTask(with: URLRequest(url: url), from: Data()),
+                         session.webSocketTask(with: try XCTUnwrap(URL(string: "wss://slow.example.test/socket")))] {
+                identifiers.append(task.taskIdentifier)
+                task.cancel()
+            }
+        }
+        XCTAssertEqual(identifiers, Array(1...15))
+        XCTAssertEqual(tasks(of: session).filter { $0.state == .running }.map { $0.taskIdentifier }.sorted(), [1, 2, 6, 7, 11, 12])
+        if #available(iOS 16.0, macOS 13.0, watchOS 9.0, *) {
+            XCTAssertEqual(recorder.created, identifiers)
+        }
+        let limit = Date() + 10
+        SlowProtocol.answerAll()
+        while recorder.completed.count < identifiers.count && Date() < limit { usleep(5000) }
+        XCTAssertEqual(recorder.completed.sorted(), identifiers)
     }
 }
