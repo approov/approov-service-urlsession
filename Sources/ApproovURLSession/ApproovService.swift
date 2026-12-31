@@ -1230,14 +1230,18 @@ public class ApproovService {
      *
      * @param url is the URL to fetch the token for
      * @param bindingValue is the value of the binding header, or nil if the request does not carry it
+     * @param checkCancelled throws if the app cancelled the request, which can wait for the lock
      * @return the token fetch result
+     * @throws Error if the app cancelled the request, for which nothing is then fetched
      */
-    private static func fetchToken(for url: URL, bindingValue: String?) -> ApproovTokenFetchResult {
+    private static func fetchToken(for url: URL, bindingValue: String?, checkCancelled: () throws -> Void) throws -> ApproovTokenFetchResult {
         guard let bindingValue else {
+            try checkCancelled()
             return Approov.fetchTokenAndWait(url.absoluteString)
         }
         bindingLock.lock()
         defer { bindingLock.unlock() }
+        try checkCancelled()
         Approov.setDataHashInToken(bindingValue)
         return Approov.fetchTokenAndWait(url.absoluteString)
     }
@@ -1251,7 +1255,7 @@ public class ApproovService {
      * @param sessionConfig is any URLSessionConfiguration whose httpAdditionalHeaders are consulted for token binding and header substitution lookups (these headers are not merged into the returned request)
      * @param substitutesQuery is false for a redirect to a URL that the app did not write, whose query is not substituted
      * @param digestsBody is false for an upload task, which does not send the body of its request
-     * @param isCancelled tells, after each fetch, if the app cancelled the request, which then fails with URLError.cancelled
+     * @param isCancelled tells, before the token fetch and after each fetch, if the app cancelled the request, which then fails with URLError.cancelled
      * @return the request to send
      * @throws Error if the request must not be sent
      */
@@ -1355,11 +1359,12 @@ public class ApproovService {
             return bindingHeader
         }
         let bindingValue = bindHeader.isEmpty ? nil : headerValue(bindHeader, in: allHeaders)
-        let approovResult = fetchToken(for: url, bindingValue: bindingValue)
+        func checkCancelled() throws { try checkCancellation(isCancelled, host: hostname) }
+        let approovResult = try fetchToken(for: url, bindingValue: bindingValue, checkCancelled: checkCancelled)
         processFetch(approovResult, isTokenFetch: true)
         log(.debug, "ApproovService: updateRequest \(hostname): \(approovResult.loggableToken())")
         let status = approovResult.status
-        try checkCancellation(isCancelled, host: hostname)
+        try checkCancelled()
 
         // a failure status says nothing about the host, so there the pin set decides
         let carriesSecureStrings = status == .success || status == .unprotectedURL
@@ -1405,7 +1410,6 @@ public class ApproovService {
         var placeholders: [ApproovPlaceholderOutcome] = []
         // the secure strings come after the headers above, so one can replace a header of the same name
         if carriesSecureStrings {
-            let checkCancelled = { try checkCancellation(isCancelled, host: hostname) }
             try substituteHeaders(&updated, headers: allHeaders, outcomes: &placeholders,
                                   checkCancelled: checkCancelled)
             if substitutesQuery {
@@ -1423,7 +1427,7 @@ public class ApproovService {
             let host = normalisedHost(url.host ?? "")
             let decision = decider(ApproovRequestOutcome(host: host, tokenFetchStatus: status, arc: approovResult.arc,
                                                          placeholders: placeholders))
-            try checkCancellation(isCancelled, host: hostname)
+            try checkCancelled()
             if decision == .fail {
                 let message = "Approov request decision of the app stopped the request to \(host): \(statusName(status))"
                 log(.debug, "ApproovService: \(message)")

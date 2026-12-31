@@ -159,4 +159,14 @@ final class Binding370Tests: XCTestCase {
         held = false
         wait(for: [boundDone], timeout: 10)
     }
+
+    func testACancelledRequestSetsNoBindingAndFetchesNoToken() throws {
+        let request = try bound("Bearer cancelled")
+        MockSDKAttesterProxyController.clearCallLog()
+        let result = processed(request, sessionConfig: nil, isCancelled: { true })
+        XCTAssertEqual((result.error as? URLError)?.code, .cancelled)
+        let calls = MockSDKAttesterProxyController.callLog()
+        XCTAssertFalse(calls.contains { $0.hasPrefix("setDataHashInToken:") })
+        XCTAssertFalse(calls.contains { $0.hasPrefix("fetchApproovTokenAndWait:") })
+    }
 }
