@@ -34,4 +34,33 @@ enum ApproovRequestPathError {
         ApproovService.log(.error, message)
         return URLError(.unknown, userInfo: [NSLocalizedDescriptionKey: message])
     }
+
+    /**
+     * Creates the error for a connection that the connection check refused. The cancellation that URLSession
+     * gives for it is the underlying error.
+     *
+     * @param url is the URL of the request, whose host the message names
+     * @param cause is the error of URLSession
+     * @return URLError for the error
+     */
+    static func refusedConnection(to url: URL?, cause: Error?) -> URLError {
+        var info: [String: Any] = [NSLocalizedDescriptionKey: "Approov pinning: certificate not trusted for \(url?.host ?? "")"]
+        info[NSUnderlyingErrorKey] = cause
+        info[NSURLErrorFailingURLErrorKey] = url
+        info[NSURLErrorFailingURLStringErrorKey] = url?.absoluteString
+        return URLError(.serverCertificateUntrusted, userInfo: info)
+    }
+
+    /**
+     * Gets an error of the transport for the app. URLSession puts its own task in the error, which is not the
+     * task that the app has, so it is left out. The outer session adds the task of the app.
+     *
+     * @param error is the error of the transport
+     * @return the same error without a task
+     */
+    static func withoutTask(_ error: Error) -> Error {
+        let original = error as NSError
+        let info = original.userInfo.filter { !($0.value is URLSessionTask) && !($0.value is [URLSessionTask]) }
+        return NSError(domain: original.domain, code: original.code, userInfo: info)
+    }
 }
