@@ -132,6 +132,54 @@ class ApproovSessionDelegate: NSObject, URLSessionDataDelegate {
         completionHandler(.cancelAuthenticationChallenge, nil)
     }
 
+    // A session that sends its requests itself decides a redirect here. The target gets nothing that signRequest
+    // added, and is not signed.
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        let followUp = ApproovSessionDelegate.unprotectedRequest(request, of: task, in: session)
+        let selector = #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:))
+        if let delegate = appDelegate as? URLSessionTaskDelegate, delegate.responds(to: selector) {
+            delegate.urlSession?(session, task: task, willPerformHTTPRedirection: response, newRequest: followUp,
+                                 completionHandler: completionHandler)
+        } else {
+            completionHandler(followUp)
+        }
+    }
+
+    // removes from the request for a target what signRequest added to the request of its task
+    private static func unprotectedRequest(_ request: URLRequest, of task: URLSessionTask, in session: URLSession) -> URLRequest {
+        let signed = [task.originalRequest, task.currentRequest]
+        if task is URLSessionDownloadTask, request.value(forHTTPHeaderField: "Range") != nil,
+           task.originalRequest?.value(forHTTPHeaderField: "Range") == nil {
+            // a download from resume data, whose request has no record of what was added in each case
+            return ApproovService.removingAddedHeaders(request, names: signed.flatMap { ApproovService.protectedHeaderNames(of: $0) })
+        }
+        // after the first redirect, the request has no record and nothing that was added
+        return ApproovService.redirectRequest(request, record: ApproovService.protectionRecord(of: task.currentRequest),
+                                              sessionConfig: session.configuration, isUpload: task is URLSessionUploadTask)
+    }
+
+    /**
+     * Cancels a task that a session sends itself if its delegate would get a decision of the package. URLSession
+     * asks the delegate of a task before this object about server trust, if it has the method for a session, and
+     * about a redirect. That redirect request still has what signRequest added.
+     *
+     * @param task is a task that has not sent its request
+     */
+    static func cancelIfDelegateDecides(_ task: URLSessionTask) {
+        guard ApproovService.isApproovEnabled(), let delegate = task.delegate else {
+            return
+        }
+        let trust = #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:))
+        let redirect = #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:))
+        let isSigned = ApproovService.protectionRecord(of: task.originalRequest) != nil
+        guard delegate.responds(to: trust) || (isSigned && delegate.responds(to: redirect)) else {
+            return
+        }
+        ApproovService.log(.error, "ApproovService: request to \(task.originalRequest?.url?.host ?? ""): cancelled, the delegate of the task would decide server trust or a redirect")
+        task.cancel()
+    }
+
     private static func connection(host: String, port: Int) -> String {
         return "\(ApproovService.normalisedHost(host)):\(port)"
     }
@@ -158,10 +206,33 @@ class ApproovSessionDelegate: NSObject, URLSessionDataDelegate {
     }
 }
 
+/// The delegate of a session that sends its requests itself, on watchOS and for a background session.
+final class ApproovDirectSessionDelegate: ApproovSessionDelegate {
+    private static var observationKey: UInt8 = 0
+
+    // The app can set the delegate of a task until it resumes it, so the task is checked when it starts to run.
+    // That is before it opens a connection.
+    @available(iOS 16.0, macOS 13.0, watchOS 9.0, *)
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        let observation = task.observe(\.state) { task, _ in
+            if task.state == .running { ApproovSessionDelegate.cancelIfDelegateDecides(task) }
+        }
+        objc_setAssociatedObject(task, &ApproovDirectSessionDelegate.observationKey, observation, .OBJC_ASSOCIATION_RETAIN)
+        // an async method sets the delegate before this call
+        ApproovSessionDelegate.cancelIfDelegateDecides(task)
+        (appDelegate as? URLSessionTaskDelegate)?.urlSession?(session, didCreateTask: task)
+    }
+
+    override func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        objc_setAssociatedObject(task, &ApproovDirectSessionDelegate.observationKey, nil, .OBJC_ASSOCIATION_RETAIN)
+        super.urlSession(session, task: task, didCompleteWithError: error)
+    }
+}
+
 #if !os(watchOS)
 /// The delegate of a session whose requests go through ApproovURLProtocol.
 final class ApproovProtectedSessionDelegate: ApproovSessionDelegate {
-    private let context: ApproovSessionContext
+    let context: ApproovSessionContext
 
     // keys for the metrics of the transport, and for a note that the delegate of the session got the response
     private static var metricsKey: UInt8 = 0

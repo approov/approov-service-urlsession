@@ -30,7 +30,7 @@ class ApproovURLProtocol: URLProtocol {
     private static let timeoutKey = "io.approov.service.urlsession.timeout"
     private static let cachePolicyKey = "io.approov.service.urlsession.cachePolicy"
 
-    // the transfer stops while the outer task is this number of bytes behind
+    // the transfer stops while the app is more than this number of bytes behind
     private static let maximumBacklog: Int64 = 1 << 20
 
     // these are set in startLoading and do not change
@@ -58,6 +58,9 @@ class ApproovURLProtocol: URLProtocol {
     private var deliveredByteCount: Int64 = 0
     private var firstByteCount: Int64?
     private var isSuspended = false
+    // the bytes that the app has read, and if an operation that updates this waits on the delegate queue
+    private var readByteCount: Int64 = 0
+    private var isReadPending = false
 
     // MARK: URLProtocol
 
@@ -67,6 +70,8 @@ class ApproovURLProtocol: URLProtocol {
         }
         // a WebSocket task fails if a protocol takes it; its URL can also start with "https"
         if task is URLSessionWebSocketTask {
+            // this call comes before the task opens a connection
+            ApproovSessionDelegate.cancelIfDelegateDecides(task)
             return false
         }
         return isHTTP(task.currentRequest ?? task.originalRequest)
@@ -216,7 +221,8 @@ class ApproovURLProtocol: URLProtocol {
             let isStopped = self.isStopped
             self.lock.unlock()
             if !isStopped, let client = self.client {
-                call(client)
+                // the run loop of URLSession does not release the data between the calls
+                autoreleasepool { call(client) }
             }
         }
         CFRunLoopWakeUp(clientRunLoop)
@@ -252,18 +258,31 @@ class ApproovURLProtocol: URLProtocol {
 
     // MARK: flow control
 
-    // the number of bytes that the outer task has not received yet, or nil if it receives no more
+    // The number of bytes that the app has not read yet, or nil if the outer task receives no more. The outer task
+    // counts bytes before its delegate gets them, so an operation behind them on the delegate queue tells when the
+    // delegate is done.
     private var backlog: Int64? {
-        // a data task that became a download is completed, and counts no more bytes
         lock.lock()
         defer { lock.unlock() }
-        guard let appTask, let firstByteCount, appTask.state != .completed, appTask.state != .canceling else {
+        // a data task that became a download is completed, and counts no more bytes
+        guard let appTask, let firstByteCount, let queue = context?.session?.delegateQueue,
+              appTask.state != .completed, appTask.state != .canceling else {
             return nil
         }
-        return deliveredByteCount - (appTask.countOfBytesReceived - firstByteCount)
+        let received = appTask.countOfBytesReceived - firstByteCount
+        if received > readByteCount && !isReadPending {
+            isReadPending = true
+            queue.addOperation {
+                self.lock.lock()
+                self.readByteCount = received
+                self.isReadPending = false
+                self.lock.unlock()
+            }
+        }
+        return deliveredByteCount - readByteCount
     }
 
-    // calls back when the outer task is not more than a number of bytes behind; no public event tells this, so it
+    // calls back when the app is not more than a number of bytes behind; no public event tells this, so it
     // looks again after a time that grows to a quarter of a second
     private func whenBacklog(isAtMost limit: Int64, wait: TimeInterval = 0.002, _ action: @escaping () -> Void) {
         guard let backlog, backlog > limit, !isCancelled else {
@@ -393,12 +412,21 @@ extension ApproovURLProtocol: ApproovExchangeHandler {
         guard let backlog, backlog > ApproovURLProtocol.maximumBacklog else {
             return
         }
-        // more data can still come after the transfer is suspended
         lock.lock()
-        let paused = isSuspended ? nil : exchange
+        let paused = exchange
+        let isAgain = isSuspended
         isSuspended = true
         lock.unlock()
         guard let paused else {
+            return
+        }
+        if isAgain {
+            // Some data comes after each suspension. More than that means that URLSession lost the suspension, which
+            // happens if it comes immediately after the transfer is resumed.
+            if backlog > 2 * ApproovURLProtocol.maximumBacklog {
+                paused.resume()
+                paused.suspend()
+            }
             return
         }
         paused.suspend()

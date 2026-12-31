@@ -109,7 +109,7 @@ final class ApproovTransport: NSObject {
             lock.unlock()
             return nil
         }
-        let session = currentSession()
+        let session = lockedCurrentSession()
         // URLSession adds the headers for uploads that can continue only to the request of an upload task
         let task = isUpload ? session.uploadTask(withStreamedRequest: request) : session.dataTask(with: request)
         lock.unlock()
@@ -123,8 +123,15 @@ final class ApproovTransport: NSObject {
         return exchange
     }
 
-    // the session for a new request, which the caller asks for while it holds the lock
-    private func currentSession() -> URLSession {
+    /// The session for a new request.
+    var currentSession: URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedCurrentSession()
+    }
+
+    // the caller holds the lock
+    private func lockedCurrentSession() -> URLSession {
         let generation = ApproovPins.connectionGeneration
         if let session, generation == connectionGeneration {
             return session

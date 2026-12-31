@@ -61,7 +61,7 @@ extension ApproovService {
      */
     static func makeDirectSession(configuration: URLSessionConfiguration, delegate: URLSessionDelegate?,
                                   delegateQueue: OperationQueue?) -> URLSession {
-        return URLSession(configuration: configuration, delegate: ApproovSessionDelegate(appDelegate: delegate),
+        return URLSession(configuration: configuration, delegate: ApproovDirectSessionDelegate(appDelegate: delegate),
                           delegateQueue: delegateQueue)
     }
 }
