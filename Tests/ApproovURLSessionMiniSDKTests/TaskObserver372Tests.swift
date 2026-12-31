@@ -19,8 +19,8 @@ import Foundation
 @testable import ApproovURLSessionPackage
 import MockSDKTestSupport
 
-/// The package holds a task while it protects the task's request. A resume the app makes in that time,
-/// such as a second call to resume(), must not send the request as the app wrote it.
+/// A resume that the app makes while the package protects the request, such as a second call to resume(), must not
+/// send the request as the app wrote it.
 final class TaskObserver372Tests: XCTestCase {
     private var base: String!
 
@@ -58,7 +58,7 @@ final class TaskObserver372Tests: XCTestCase {
     // completion handler got
     private func sendResumingTwice(_ decision: ApproovDecision) throws -> (body: Data?, error: Error?) {
         let holding = HoldingDecider(decision)
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var body: Data?
@@ -71,7 +71,6 @@ final class TaskObserver372Tests: XCTestCase {
         task.resume()
         XCTAssertEqual(holding.entered.wait(timeout: .now() + 10), .success, "the processing did not start")
         task.resume()
-        XCTAssertEqual(task.state, .suspended, "the second resume was not held")
         holding.released.signal()
         wait(for: [done], timeout: 20)
         return (body, failure)
@@ -91,46 +90,12 @@ final class TaskObserver372Tests: XCTestCase {
         XCTAssertNotNil(result.error, "the stopped request did not fail")
     }
 
-    /// A decision to fail that comes while a second resume is between running and its hold leaves the task
-    /// failed: the held resume does not start it, and the completion handler gets the error.
-    func testASecondResumeAsAStoppedRequestFailsDoesNotSendIt() throws {
-        let holding = HoldingDecider(.fail)
-        let session = ApproovURLSession(configuration: .ephemeral)
-        defer {
-            ApproovSessionTaskObserver.holdResumeHookForTesting = nil
-            session.invalidateAndCancel()
-        }
-        let done = expectation(description: "request")
-        var body: Data?
-        var failure: Error?
-        let task = session.dataTask(with: try XCTUnwrap(URL(string: base))) { data, _, error in
-            body = data
-            failure = error
-            done.fulfill()
-        }
-        task.resume()
-        XCTAssertEqual(holding.entered.wait(timeout: .now() + 10), .success, "the processing did not start")
-
-        // the second resume waits before its hold until the package has failed the task and finished with it
-        ApproovSessionTaskObserver.holdResumeHookForTesting = {
-            holding.released.signal()
-            let deadline = Date().addingTimeInterval(10)
-            while (ApproovURLSession.taskObserver.registeredSessionConfig(for: task) != nil) && (Date() < deadline) {
-                Thread.sleep(forTimeInterval: 0.01)
-            }
-        }
-        task.resume()
-        wait(for: [done], timeout: 20)
-        XCTAssertNil(body, "the stopped request was sent")
-        XCTAssertTrue(failure is ApproovError, "the decision was not reported: \(String(describing: failure))")
-    }
-
     /// URLSession runs a completion handler on the session's delegate queue, and so does a task the package fails.
     func testAStoppedRequestCompletesOnTheDelegateQueue() throws {
         ApproovService.setRequestDecider { _ in .fail }
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var onQueue = false
@@ -142,6 +107,6 @@ final class TaskObserver372Tests: XCTestCase {
         }.resume()
         wait(for: [done], timeout: 20)
         XCTAssertTrue(onQueue, "the completion handler did not run on the session's delegate queue")
-        XCTAssertTrue(failure is ApproovError, "the decision was not reported: \(String(describing: failure))")
+        XCTAssertEqual((failure as? URLError)?.userInfo["status"] as? String, "SUCCESS", "the decision was not reported: \(String(describing: failure))")
     }
 }

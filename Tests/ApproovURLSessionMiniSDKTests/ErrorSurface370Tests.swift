@@ -67,7 +67,7 @@ final class ErrorSurface370Tests: XCTestCase {
         ApproovService.setRequestDecider { _ in .fail }
         let delegate = SessionDelegate()
         delegate.completed = expectation(description: "task completed")
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\"}}")
@@ -78,14 +78,14 @@ final class ErrorSurface370Tests: XCTestCase {
 
     func testAFailedPublisherLeavesTheOtherTasksAlone() {
         let delegate = SessionDelegate()
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let other = session.dataTask(with: targetURL)
         ApproovService.setRequestDecider { _ in .fail }
         MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"REJECTED\"}}")
         let failed = expectation(description: "publisher")
-        let subscription = session.dataTaskPublisherWithApproov(for: URLRequest(url: targetURL)).sink(receiveCompletion: {
+        let subscription = session.dataTaskPublisher(for: URLRequest(url: targetURL)).sink(receiveCompletion: {
             if case .failure = $0 { failed.fulfill() }
         }, receiveValue: { _ in })
         wait(for: [failed], timeout: 20)

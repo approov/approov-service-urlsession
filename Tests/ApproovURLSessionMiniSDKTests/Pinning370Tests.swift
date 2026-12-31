@@ -63,7 +63,7 @@ final class Pinning370Tests: XCTestCase {
 
     // sends a request through a new session and returns the error it completed with
     private func send() -> Error? {
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var result: Error?

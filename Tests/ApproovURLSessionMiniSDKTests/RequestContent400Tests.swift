@@ -227,7 +227,7 @@ final class RequestContent400Tests: XCTestCase {
         ApproovService.setBindingHeader(header: "Authorization")
         var request = try placeholders(base)
         request.setValue("user", forHTTPHeaderField: "Authorization")
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var body: Data?
@@ -253,7 +253,7 @@ final class RequestContent400Tests: XCTestCase {
     // MARK: sent requests
 
     func testAFailedTokenFetchSendsTheRequestWithItsStatus() throws {
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         nextToken("NO_NETWORK")
         let done = expectation(description: "request")

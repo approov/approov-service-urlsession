@@ -188,7 +188,7 @@ final class Initialization400Tests: XCTestCase {
             ApproovService.setMessageSigningEnabled(false)
             return .proceed
         }
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         var components = try XCTUnwrap(URLComponents(string: base + "/redirect-to"))
         components.queryItems = [URLQueryItem(name: "url", value: base + "/after"), URLQueryItem(name: "status", value: "302")]
@@ -215,7 +215,7 @@ final class Initialization400Tests: XCTestCase {
             return .proceed
         }
         MockSDKAttesterProxyController.clearCallLog()
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         var components = try XCTUnwrap(URLComponents(string: base + "/redirect-to"))
         components.queryItems = [URLQueryItem(name: "url", value: base + "/after"), URLQueryItem(name: "status", value: "302")]

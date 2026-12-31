@@ -86,7 +86,7 @@ final class Redirect400Tests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [RedirectServer.self] + (configuration.protocolClasses ?? [])
         configure(configuration)
-        let session = ApproovURLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         let handler: @Sendable (Data?, URLResponse?, Error?) -> Void = { _, _, error in

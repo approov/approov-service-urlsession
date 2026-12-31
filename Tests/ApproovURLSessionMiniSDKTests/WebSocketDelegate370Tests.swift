@@ -56,7 +56,7 @@ final class WebSocketDelegate370Tests: XCTestCase {
         let url = try XCTUnwrap(URL(string: base.replacingOccurrences(of: "https://", with: "wss://")))
         let listener = Listener()
         listener.opened = expectation(description: "opened")
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: listener, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: listener, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let task = session.webSocketTask(with: url)
         task.resume()

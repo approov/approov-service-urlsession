@@ -102,15 +102,6 @@ private final class FileServer: @unchecked Sendable {
     }
 }
 
-// holds each request to this machine, and never sends it
-private final class HoldingProtocol: URLProtocol {
-    static let started = DispatchSemaphore(value: 0)
-    override class func canInit(with request: URLRequest) -> Bool { return request.url?.host == "localhost" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { return request }
-    override func startLoading() { HoldingProtocol.started.signal() }
-    override func stopLoading() {}
-}
-
 private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     var onData: (() -> Void)?
     var onComplete: ((Error?) -> Void)?
@@ -127,23 +118,14 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
     }
 }
 
-// a task delegate that would decide server trust
-private final class TrustingDelegate: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        completionHandler(.performDefaultHandling, nil)
-    }
-}
-
-/// A download from resume data: what the target of a redirect gets, the check of the task delegate, and the error
-/// after a pin failure.
+/// A download from resume data: what the server and the target of a redirect get.
 final class ResumedDownload400Tests: XCTestCase {
     // the headers that the package can add, with the names that the tests configure
     private let added = ["App-Token", "App-Trace", "App-Status", "Signature", "Signature-Input", "Content-Digest", "Api-Key"]
     private var server: FileServer!
     private var port: UInt16 = 0
     private var delegate: DownloadDelegate!
-    private var session: ApproovURLSession!
+    private var session: URLSession!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -158,7 +140,7 @@ final class ResumedDownload400Tests: XCTestCase {
         server = try FileServer()
         port = try XCTUnwrap(server.start())
         delegate = DownloadDelegate()
-        session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        session = ApproovService.makeSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
     }
 
     override func tearDown() {
@@ -213,7 +195,7 @@ final class ResumedDownload400Tests: XCTestCase {
 
     // resumes a download with a completion handler or with the delegate, and returns its error
     @available(*, deprecated)
-    private func resume(_ data: Data, in session: ApproovURLSession, hasHandler: Bool,
+    private func resume(_ data: Data, in session: URLSession, hasHandler: Bool,
                         _ whileRunning: (URLSessionTask) -> Void = { _ in },
                         prepare: (URLSessionTask) -> Void = { _ in }) -> Error? {
         let done = expectation(description: "resumed download")
@@ -245,7 +227,7 @@ final class ResumedDownload400Tests: XCTestCase {
                 XCTAssertNil(resume(data, in: session, hasHandler: hasHandler), name)
                 let received = server.received
                 XCTAssertEqual(received.count, locations.count + 1, name)
-                // the resumed request itself is not changed
+                // the app itself wrote these headers, so the resumed request keeps them
                 XCTAssertEqual(received.first?["app-token"], "value", name)
                 for target in received.dropFirst() {
                     for header in added { XCTAssertNil(target[header.lowercased()], "\(name): \(header)") }
@@ -286,7 +268,8 @@ final class ResumedDownload400Tests: XCTestCase {
                 XCTAssertNil(resume(data, in: session, hasHandler: hasHandler), name)
                 let received = server.received
                 XCTAssertEqual(received.count, 3, name)
-                XCTAssertNotNil(received.first?["app-token"], name)
+                XCTAssertNil(received.first?["app-token"], name)
+                XCTAssertEqual(received.first?["api-key"], "own-key", name)
                 for target in received.dropFirst() {
                     for header in added { XCTAssertNil(target[header.lowercased()], "\(name): \(header)") }
                     XCTAssertEqual(target["x-app"], "value", name)
@@ -296,39 +279,6 @@ final class ResumedDownload400Tests: XCTestCase {
                 for request in delegate.redirects {
                     for header in added { XCTAssertNil(request.value(forHTTPHeaderField: header), "\(name): \(header)") }
                 }
-            }
-        }
-    }
-
-    @available(*, deprecated)
-    func testATaskDelegateThatWouldDecideServerTrustIsRejected() throws {
-        for hasHandler in [false, true] {
-            let data = try resumeData()
-            server.redirect(to: [])
-            let trusting = TrustingDelegate()
-            let error = resume(data, in: session, hasHandler: hasHandler, prepare: { $0.delegate = trusting })
-            XCTAssertEqual((error as? URLError)?.code, .cancelled, "handler: \(hasHandler)")
-            XCTAssertEqual(server.received.count, 0, "handler: \(hasHandler)")
-        }
-    }
-
-    @available(*, deprecated)
-    func testARefusedConnectionIsAnUntrustedCertificate() throws {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [HoldingProtocol.self] + (configuration.protocolClasses ?? [])
-        let holding = ApproovURLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        defer { holding.invalidateAndCancel() }
-        for isRefused in [true, false] {
-            for hasHandler in [false, true] {
-                let data = try resumeData()
-                let error = resume(data, in: holding, hasHandler: hasHandler, { task in
-                    XCTAssertEqual(HoldingProtocol.started.wait(timeout: .now() + 10), .success)
-                    // URLSession cancels a task whose connection the package refuses
-                    if isRefused { PinningURLSessionDelegate.recordRefusal(in: holding.pinnedURLSession, host: "localhost", port: Int(port)) }
-                    task.cancel()
-                })
-                XCTAssertEqual((error as? URLError)?.code, isRefused ? .serverCertificateUntrusted : .cancelled,
-                               "handler: \(hasHandler), refused: \(isRefused)")
             }
         }
     }

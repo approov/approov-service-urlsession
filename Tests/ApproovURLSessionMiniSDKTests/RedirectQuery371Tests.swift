@@ -52,7 +52,7 @@ final class RedirectQuery371Tests: XCTestCase {
         var request = URLRequest(url: try XCTUnwrap(URL(string: base + "/redirect-to?url=\(encoded)&status=302")))
         request.setValue("own-key", forHTTPHeaderField: "Api-Key")
 
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var body: Data?

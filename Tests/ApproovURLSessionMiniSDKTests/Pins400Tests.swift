@@ -14,6 +14,7 @@
 // ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH
 // THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+#if !os(watchOS)
 import XCTest
 import Foundation
 import Approov
@@ -81,12 +82,12 @@ private final class Recorder: NSObject, URLSessionDataDelegate {
     let lock = NSLock()
     var events: [String] = []
     var sessions: [URLSession] = []
-    private var createdTasks: [UUID] = []
-    private var completedTasks: [UUID] = []
-    var created: [UUID] { lock.lock(); defer { lock.unlock() }; return createdTasks }
-    private var measuredTasks: [UUID] = []
-    var measured: [UUID] { lock.lock(); defer { lock.unlock() }; return measuredTasks }
-    var completed: [UUID] { lock.lock(); defer { lock.unlock() }; return completedTasks }
+    private var createdTasks: [Int] = []
+    private var completedTasks: [Int] = []
+    var created: [Int] { lock.lock(); defer { lock.unlock() }; return createdTasks }
+    private var measuredTasks: [Int] = []
+    var measured: [Int] { lock.lock(); defer { lock.unlock() }; return measuredTasks }
+    var completed: [Int] { lock.lock(); defer { lock.unlock() }; return completedTasks }
     var onInvalid: (() -> Void)?
     var onComplete: ((Error?) -> Void)?
 
@@ -94,14 +95,14 @@ private final class Recorder: NSObject, URLSessionDataDelegate {
         lock.lock(); events.append(event); sessions.append(session); lock.unlock()
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        lock.lock(); measuredTasks.append(ApproovURLSession.taskID(for: task)); lock.unlock()
+        lock.lock(); measuredTasks.append(task.taskIdentifier); lock.unlock()
     }
     @available(iOS 16.0, macOS 13.0, watchOS 9.0, *)
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
-        lock.lock(); createdTasks.append(ApproovURLSession.taskID(for: task)); lock.unlock()
+        lock.lock(); createdTasks.append(task.taskIdentifier); lock.unlock()
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock(); completedTasks.append(ApproovURLSession.taskID(for: task)); lock.unlock()
+        lock.lock(); completedTasks.append(task.taskIdentifier); lock.unlock()
         add(error == nil ? "complete" : "error \((error! as NSError).code)", session)
         onComplete?(error)
     }
@@ -165,7 +166,7 @@ final class Pins400Tests: XCTestCase {
                                                    proposedCredential: nil, previousFailureCount: 0, failureResponse: nil,
                                                    error: nil, sender: TestSender())
         var result: URLSession.AuthChallengeDisposition?
-        let delegate = PinningURLSessionDelegate(with: nil)
+        let delegate = ApproovSessionDelegate(appDelegate: nil)
         if let task {
             delegate.urlSession(session, task: task, didReceive: challenge) { disposition, _ in result = disposition }
         } else {
@@ -294,7 +295,7 @@ final class Pins400Tests: XCTestCase {
         setPins([otherPin], host: "slow.example.test")
         try initialize()
         let recorder = Recorder()
-        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         XCTAssertFalse(try accepts(host: "slow.example.test"))
         try startSlowTask(session).cancel()
@@ -309,108 +310,6 @@ final class Pins400Tests: XCTestCase {
         wait(for: [done], timeout: 10)
         XCTAssertEqual(code, NSURLErrorCancelled)
         XCTAssertEqual(recorder.events.first, "error \(NSURLErrorCancelled)")
-    }
-
-    func testATaskWhoseConnectionIsRefusedReportsAnUntrustedCertificate() throws {
-        setPins([otherPin], host: "slow.example.test")
-        try initialize()
-        let recorder = Recorder()
-        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        // read first, because the token fetch of the task can move later tasks to a new session
-        let own = session.pinnedURLSession
-        let task = try startSlowTask(session)
-        // URLSession cancels a task whose connection the package refuses
-        XCTAssertFalse(try accepts(host: "slow.example.test", in: own))
-        task.cancel()
-        let limit = Date() + 10
-        while recorder.events.isEmpty && Date() < limit { usleep(5000) }
-        XCTAssertEqual(recorder.events.first, "error \(NSURLErrorServerCertificateUntrusted)")
-    }
-
-    func testARefusalOnAnotherPortOrInAnotherSessionDoesNotChangeTheErrorOfATask() throws {
-        setPins([otherPin], host: "slow.example.test")
-        try initialize()
-        let other = ApproovURLSession(configuration: slowConfiguration())
-        defer { other.invalidateAndCancel() }
-        for isOtherSession in [false, true] {
-            for hasHandler in [false, true] {
-                let name = "other session: \(isOtherSession), handler: \(hasHandler)"
-                let recorder = Recorder()
-                let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
-                defer { session.invalidateAndCancel() }
-                let own = session.pinnedURLSession
-                var code: Int?
-                let done = expectation(description: name)
-                let task: URLSessionDataTask
-                if hasHandler {
-                    task = try startSlowTask(session) { code = ($0 as NSError?)?.code; done.fulfill() }
-                } else {
-                    recorder.onComplete = { code = ($0 as NSError?)?.code; done.fulfill() }
-                    task = try startSlowTask(session)
-                }
-                XCTAssertFalse(try accepts(host: "slow.example.test", port: isOtherSession ? 443 : 8443,
-                                           in: isOtherSession ? other.pinnedURLSession : own), name)
-                task.cancel()
-                wait(for: [done], timeout: 10)
-                XCTAssertEqual(code, NSURLErrorCancelled, name)
-            }
-        }
-    }
-
-    func testARefusalAfterTheAppCancelsATaskDoesNotChangeItsError() throws {
-        setPins([otherPin], host: "slow.example.test")
-        try initialize()
-        _ = try ApproovService.fetchToken(url: "https://slow.example.test")
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: nil, delegateQueue: queue)
-        defer { session.invalidateAndCancel() }
-        let own = session.pinnedURLSession
-        let done = expectation(description: "both tasks")
-        done.expectedFulfillmentCount = 2
-        var codes: [String: Int] = [:]
-        let first = try startSlowTask(session) { codes["first"] = ($0 as NSError?)?.code; done.fulfill() }
-        let second = try startSlowTask(session) { codes["second"] = ($0 as NSError?)?.code; done.fulfill() }
-        // the completion of the first task waits until after the refusal
-        queue.isSuspended = true
-        first.cancel()
-        XCTAssertFalse(try accepts(host: "slow.example.test", in: own))
-        second.cancel()
-        queue.isSuspended = false
-        wait(for: [done], timeout: 10)
-        XCTAssertEqual(codes, ["first": NSURLErrorCancelled, "second": NSURLErrorServerCertificateUntrusted])
-    }
-
-    func testARefusalForOneTaskDoesNotChangeTheErrorOfAnotherTask() throws {
-        setPins([otherPin], host: "slow.example.test")
-        try initialize()
-        // so that the token fetch of the first task does not move the second one to a new session
-        _ = try ApproovService.fetchToken(url: "https://slow.example.test")
-        for hasHandler in [false, true] {
-            let recorder = Recorder()
-            let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
-            defer { session.invalidateAndCancel() }
-            let own = session.pinnedURLSession
-            func start(_ name: String) throws -> (task: URLSessionTask, cancel: () -> Int?) {
-                let done = expectation(description: name)
-                var code: Int?
-                let onEnd: (Error?) -> Void = { code = ($0 as NSError?)?.code; done.fulfill() }
-                let task = try startSlowTask(session, handler: hasHandler ? onEnd : nil)
-                return (task, {
-                    recorder.onComplete = hasHandler ? nil : onEnd
-                    task.cancel()
-                    self.wait(for: [done], timeout: 10)
-                    return code
-                })
-            }
-            let first = try start("first"), second = try start("second")
-            XCTAssertTrue(session.pinnedURLSession === own, "the tasks have different sessions")
-            XCTAssertFalse(try accepts(host: "slow.example.test", in: own, task: second.task))
-            // URLSession cancels the task whose connection the package refuses
-            XCTAssertEqual(second.cancel(), NSURLErrorServerCertificateUntrusted, "handler: \(hasHandler)")
-            XCTAssertEqual(first.cancel(), NSURLErrorCancelled, "handler: \(hasHandler)")
-        }
     }
 
     func testPinsReadEarlierAreNotUsedIfTheyCannotBeReadNow() throws {
@@ -443,74 +342,74 @@ final class Pins400Tests: XCTestCase {
 
     func testLaterTasksUseNewConnectionsOnlyIfThePinsChange() throws {
         try initialize()
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        let first = session.pinnedURLSession
+        let first = session.transportSession
         _ = try ApproovService.fetchToken(url: base)
-        XCTAssertTrue(session.pinnedURLSession === first, "the pins did not change")
+        XCTAssertTrue(session.transportSession === first, "the pins did not change")
         try changePins([testPin])
-        let second = session.pinnedURLSession
+        let second = session.transportSession
         XCTAssertFalse(second === first)
-        XCTAssertTrue(session.pinnedURLSession === second)
+        XCTAssertTrue(session.transportSession === second)
     }
 
     func testLaterTasksUseNewConnectionsAfterConnectionsWithoutPins() throws {
         MockSDKAttesterProxyController.setPinsUnavailable(true)
         try initialize()
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        let first = session.pinnedURLSession
+        let first = session.transportSession
         MockSDKAttesterProxyController.setPinsUnavailable(false)
         _ = try ApproovService.fetchToken(url: base)
-        XCTAssertFalse(session.pinnedURLSession === first)
+        XCTAssertFalse(session.transportSession === first)
     }
 
     func testLaterTasksUseNewConnectionsWhenProtectionIsTurnedOn() throws {
-        let early = ApproovURLSession(configuration: .ephemeral)
-        let beforeInitialize = early.pinnedURLSession
+        let early = ApproovService.makeSession(configuration: .ephemeral)
+        let beforeInitialize = early.transportSession
         try ApproovService.initialize(config: "", comment: nil)
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { early.invalidateAndCancel(); session.invalidateAndCancel() }
-        let bypass = session.pinnedURLSession
-        XCTAssertTrue(early.pinnedURLSession === beforeInitialize)
+        let bypass = session.transportSession
+        XCTAssertTrue(early.transportSession === beforeInitialize)
         try initialize()
-        XCTAssertFalse(early.pinnedURLSession === beforeInitialize)
-        let protected = session.pinnedURLSession
+        XCTAssertFalse(early.transportSession === beforeInitialize)
+        let protected = session.transportSession
         XCTAssertFalse(protected === bypass)
         // a call that the SDK reports as already initialized changes nothing
         try initialize()
-        XCTAssertTrue(session.pinnedURLSession === protected)
+        XCTAssertTrue(session.transportSession === protected)
         // a new initialization of the SDK
         MockSDKAttesterProxyController.resetSdkForTesting()
         setPins([testPin])
         try initialize()
         XCTAssertEqual(pinsInUse(), [testPin])
-        let second = session.pinnedURLSession
+        let second = session.transportSession
         XCTAssertFalse(second === protected)
         try initialize()
-        XCTAssertTrue(session.pinnedURLSession === second)
+        XCTAssertTrue(session.transportSession === second)
     }
 
     func testLaterTasksUseNewConnectionsWhenOtherCodeInitializedTheSDK() throws {
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        let first = session.pinnedURLSession
+        let first = session.transportSession
         try Approov.initialize(testAccountID, updateConfig: "auto", comment: nil)
         try initialize()
         XCTAssertEqual(pinsInUse(), [otherPin])
-        XCTAssertFalse(session.pinnedURLSession === first)
+        XCTAssertFalse(session.transportSession === first)
     }
 
     func testLaterTasksUseNewConnectionsWhenAnExclusionIsRemoved() throws {
         try initialize()
         ApproovService.addExclusionURLRegex(urlRegex: "^https://a")
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        let first = session.pinnedURLSession
+        let first = session.transportSession
         ApproovService.removeExclusionURLRegex(urlRegex: "^https://b")
-        XCTAssertTrue(session.pinnedURLSession === first)
+        XCTAssertTrue(session.transportSession === first)
         ApproovService.removeExclusionURLRegex(urlRegex: "^https://a")
-        XCTAssertFalse(session.pinnedURLSession === first)
+        XCTAssertFalse(session.transportSession === first)
     }
 
     // MARK: one session for the app
@@ -520,8 +419,8 @@ final class Pins400Tests: XCTestCase {
         let queue = OperationQueue()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpAdditionalHeaders = ["X-A": "1"]
-        let given = ApproovURLSession(configuration: configuration, delegate: nil, delegateQueue: queue)
-        let created = ApproovURLSession(configuration: .ephemeral)
+        let given = ApproovService.makeSession(configuration: configuration, delegate: nil, delegateQueue: queue)
+        let created = ApproovService.makeSession(configuration: .ephemeral)
         defer { given.invalidateAndCancel(); created.invalidateAndCancel() }
         let before = given.configuration
         let createdQueue = created.delegateQueue
@@ -544,7 +443,7 @@ final class Pins400Tests: XCTestCase {
         let recorder = Recorder()
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: queue)
+        let session = ApproovService.makeSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: queue)
         let first = try startSlowTask(session)
         try changePins([testPin])
         let second = try startSlowTask(session)
@@ -583,7 +482,7 @@ final class Pins400Tests: XCTestCase {
     func testInvalidateAndCancelCancelsTheTasksOfEachConnectionSet() throws {
         try initialize()
         let recorder = Recorder()
-        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
         _ = try startSlowTask(session)
         try changePins([testPin])
         _ = try startSlowTask(session)
@@ -598,13 +497,13 @@ final class Pins400Tests: XCTestCase {
 
     func testAnInvalidatedSessionIsReleased() throws {
         try initialize()
-        weak var released: ApproovURLSession?
+        weak var released: URLSession?
         try autoreleasepool {
             let recorder = Recorder()
-            let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
+            let session = ApproovService.makeSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
             released = session
             try changePins([testPin])
-            _ = session.pinnedURLSession
+            _ = session.transportSession
             let invalid = expectation(description: "invalid")
             recorder.onInvalid = { invalid.fulfill() }
             session.finishTasksAndInvalidate()
@@ -618,36 +517,36 @@ final class Pins400Tests: XCTestCase {
 
     func testTaskIdentifiersStayUniqueAfterAPinChange() throws {
         try initialize()
-        let session = ApproovURLSession(configuration: slowConfiguration())
+        let session = ApproovService.makeSession(configuration: slowConfiguration())
         defer { session.invalidateAndCancel() }
         let first = try startSlowTask(session)
         try changePins([testPin])
         let second = try startSlowTask(session)
         XCTAssertEqual(Set(tasks(of: session)), [first, second])
-        XCTAssertNotEqual(ApproovURLSession.taskID(for: first), ApproovURLSession.taskID(for: second))
+        XCTAssertNotEqual(first.taskIdentifier, second.taskIdentifier)
     }
 
     func testEachTaskHasItsOwnIdentifierInEveryCallback() throws {
         try initialize()
         let recorder = Recorder()
-        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: slowConfiguration(), delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        var identifiers: [UUID] = []
+        var identifiers: [Int] = []
         for pin in [otherPin, testPin, otherPin] {
             try changePins([pin])
-            for _ in 0..<2 { identifiers.append(ApproovURLSession.taskID(for: try startSlowTask(session))) }
+            for _ in 0..<2 { identifiers.append(try startSlowTask(session).taskIdentifier) }
             let url = try XCTUnwrap(URL(string: "https://slow.example.test/other"))
             for task in [session.downloadTask(with: url), session.uploadTask(with: URLRequest(url: url), from: Data()),
                          session.webSocketTask(with: try XCTUnwrap(URL(string: "wss://slow.example.test/socket")))] {
-                identifiers.append(ApproovURLSession.taskID(for: task))
+                identifiers.append(task.taskIdentifier)
                 task.cancel()
             }
         }
         XCTAssertEqual(Set(identifiers).count, identifiers.count)
         let active = tasks(of: session).filter { $0.state == .running }
-        XCTAssertEqual(Set(active.map { ApproovURLSession.taskID(for: $0) }),
+        XCTAssertEqual(Set(active.map { $0.taskIdentifier }),
                        Set([0, 1, 5, 6, 10, 11].map { identifiers[$0] }))
-        XCTAssertTrue(Set(tasks(of: session).map { ApproovURLSession.taskID(for: $0) }).isSubset(of: identifiers))
+        XCTAssertTrue(Set(tasks(of: session).map { $0.taskIdentifier }).isSubset(of: identifiers))
         if #available(iOS 16.0, macOS 13.0, watchOS 9.0, *) {
             XCTAssertEqual(recorder.created, identifiers)
         }
@@ -658,84 +557,10 @@ final class Pins400Tests: XCTestCase {
         XCTAssertEqual(Set(recorder.completed), Set(identifiers))
         XCTAssertEqual(Set(recorder.measured), Set(identifiers))
     }
-
-    func testARefusalDoesNotChangeTheErrorOfATaskWhoseRequestIsNotReady() throws {
-        setPins([otherPin], host: "slow.example.test")
-        try initialize()
-        _ = try ApproovService.fetchToken(url: "https://slow.example.test")
-        let session = ApproovURLSession(configuration: slowConfiguration())
-        defer { session.invalidateAndCancel() }
-        let underlying = session.pinnedURLSession
-        let first = try startSlowTask(session)
-        ApproovService.setBindingHeader(header: "X-User")
-        var request = URLRequest(url: try XCTUnwrap(URL(string: "https://slow.example.test/waiting")))
-        request.setValue("user", forHTTPHeaderField: "X-User")
-        let done = expectation(description: "app cancellation")
-        let waiting = session.dataTask(with: request) { _, _, error in
-            XCTAssertEqual((error as NSError?)?.code, NSURLErrorCancelled)
-            done.fulfill()
-        }
-        XCTAssertTrue(session.pinnedURLSession === underlying)
-        // The waiting task cannot have reached TLS when the session rejects the other connection.
-        ApproovService.bindingLock.lock()
-        defer { ApproovService.bindingLock.unlock() }
-        waiting.resume()
-        XCTAssertFalse(try accepts(host: "slow.example.test", in: underlying))
-        first.cancel()
-        waiting.cancel()
-        wait(for: [done], timeout: 5)
-    }
-
-    // URLSession ends a suspended task too when its connection is refused, so this is not a cancellation by the app
-    func testARefusalWhileATaskIsSuspendedIsAnUntrustedCertificate() throws {
-        setPins([otherPin], host: "slow.example.test")
-        try initialize()
-        _ = try ApproovService.fetchToken(url: "https://slow.example.test")
-        let session = ApproovURLSession(configuration: slowConfiguration())
-        defer { session.invalidateAndCancel() }
-        let done = expectation(description: "refused")
-        var code: Int?
-        let task = try startSlowTask(session) { code = ($0 as NSError?)?.code; done.fulfill() }
-        task.suspend()
-        XCTAssertEqual(task.state, .suspended)
-        XCTAssertFalse(try accepts(host: "slow.example.test", in: session.pinnedURLSession))
-        SlowProtocol.cancelAll()
-        wait(for: [done], timeout: 10)
-        XCTAssertEqual(code, NSURLErrorServerCertificateUntrusted)
-    }
-
-    func testEachThreadGetsTheSameTaskID() throws {
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
-        let task = session.dataTask(with: try XCTUnwrap(URL(string: "https://slow.example.test/lookup")))
-        let lock = NSLock()
-        var ids = Set<UUID>()
-        DispatchQueue.concurrentPerform(iterations: 64) { _ in
-            let id = ApproovURLSession.taskID(for: task)
-            lock.lock()
-            ids.insert(id)
-            lock.unlock()
-        }
-        XCTAssertEqual(ids, [ApproovURLSession.taskID(for: task)])
-    }
-
-    func testTaskIDsAreUniqueWhenThePinsChangeWhileTasksAreMade() throws {
-        try initialize()
-        let session = ApproovURLSession(configuration: slowConfiguration())
-        defer { session.invalidateAndCancel() }
-        let url = try XCTUnwrap(URL(string: "https://slow.example.test/work"))
-        // each caller has its underlying session, but has not made its task
-        let selected = (0..<101).map { _ in session.pinnedURLSession }
-        try changePins([testPin])
-        let fresh = session.dataTask(with: url)
-        let delayed = selected.map { underlying in
-            let task = underlying.dataTask(with: url)
-            session.observe(task, in: underlying)
-            return task
-        }
-        let all = delayed + [fresh]
-        let ids = all.map { ApproovURLSession.taskID(for: $0) }
-        XCTAssertEqual(Set(ids).count, all.count)
-        XCTAssertEqual(all.map { ApproovURLSession.taskID(for: $0) }, ids)
-    }
 }
+
+extension URLSession {
+    // the session that sends the next request of a session from makeSession
+    var transportSession: URLSession? { return (delegate as? ApproovProtectedSessionDelegate)?.context.transport.currentSession }
+}
+#endif

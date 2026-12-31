@@ -197,7 +197,7 @@ final class MessageSigning400Tests: XCTestCase {
 
     // URLSession ignores the body of the request of an upload task, so a digest of it would be wrong
     func testAnUploadTaskGetsNoContentDigestForTheBodyOfItsRequest() throws {
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         var sent = try request()
         sent.httpMethod = "POST"

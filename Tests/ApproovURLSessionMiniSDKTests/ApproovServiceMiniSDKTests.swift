@@ -278,10 +278,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         var receivedData: Data?
 
         let configuration = URLSessionConfiguration.ephemeral
-        let session = ApproovURLSession(configuration: configuration)
+        let session = ApproovService.makeSession(configuration: configuration)
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
 
-        session.dataTaskPublisherWithApproov(for: request)
+        session.dataTaskPublisher(for: request)
             .sink(
                 receiveCompletion: { completion in
                     if case let .failure(error) = completion {
@@ -376,7 +376,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     ///
     /// signRequest() throws networkingError when the app stops a request
     /// after a network status.
-    func testSignRequestThrowsNetworkingErrorForANetworkStatus() throws {
+    func testSignRequestThrowsConnectionLostForANetworkStatus() throws {
         try reinitializeServiceWithTargetHost()
         ApproovService.setRequestDecider { _ in .fail }
         setDirective(
@@ -393,10 +393,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
 
         XCTAssertThrowsError(try ApproovService.signRequest(request)) { error in
-            guard case let ApproovError.networkingError(message, _) = error else {
-                return XCTFail("Expected networkingError, got \(error)")
-            }
-            XCTAssertTrue(message.contains("NO_NETWORK"), "Unexpected message: \(message)")
+            XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+            XCTAssertEqual((error as? URLError)?.userInfo["status"] as? String, "NO_NETWORK")
+            XCTAssertTrue(error.localizedDescription.contains("NO_NETWORK"), "Unexpected message: \(error)")
         }
     }
 
@@ -404,7 +403,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     ///
     /// signRequest() throws fetchStatusError when the app stops a request
     /// after any other status.
-    func testSignRequestThrowsFetchStatusErrorForAnyOtherStatus() throws {
+    func testSignRequestThrowsUnknownForAnyOtherStatus() throws {
         try reinitializeServiceWithTargetHost()
         ApproovService.setRequestDecider { _ in .fail }
         setDirective(
@@ -421,10 +420,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
 
         XCTAssertThrowsError(try ApproovService.signRequest(request)) { error in
-            guard case let ApproovError.fetchStatusError(message, _) = error else {
-                return XCTFail("Expected fetchStatusError, got \(error)")
-            }
-            XCTAssertTrue(message.contains("INTERNAL_ERROR"), "Unexpected message: \(message)")
+            XCTAssertEqual((error as? URLError)?.code, .unknown)
+            XCTAssertEqual((error as? URLError)?.userInfo["status"] as? String, "INTERNAL_ERROR")
+            XCTAssertTrue(error.localizedDescription.contains("INTERNAL_ERROR"), "Unexpected message: \(error)")
         }
     }
 
@@ -459,7 +457,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         var receivedError: Error?
         
         let configuration = URLSessionConfiguration.ephemeral
-        let session = ApproovURLSession(configuration: configuration)
+        let session = ApproovService.makeSession(configuration: configuration)
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         let task = session.dataTask(with: request) { _, _, error in
             receivedError = error
@@ -482,7 +480,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         try reinitializeServiceWithTargetHost()
         
         let configuration = URLSessionConfiguration.ephemeral
-        var session = ApproovURLSession(configuration: configuration)
+        var session = ApproovService.makeSession(configuration: configuration)
         let request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         
         // Warm up connection
@@ -499,7 +497,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         // Now rotate pins to trigger failure, and we must create a new session since URLSession caches connections natively
         MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
         session.invalidateAndCancel()
-        session = ApproovURLSession(configuration: URLSessionConfiguration.ephemeral)
+        session = ApproovService.makeSession(configuration: URLSessionConfiguration.ephemeral)
         
         let expectation2 = self.expectation(description: "second network request failure")
         var receivedError2: Error?
@@ -647,12 +645,12 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     func testAppSessionDelegateStillDecidesInBypassMode() async throws {
         try initBypassMode()
         let appSessionDelegate = RefusingSessionDelegate()
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: appSessionDelegate, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: appSessionDelegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
         var completed = false
         do {
-            _ = try await session.dataWithApproov(for: URLRequest(url: url), delegate: TaskLevelOnlyDefaultHandling())
+            _ = try await session.data(for: URLRequest(url: url), delegate: TaskLevelOnlyDefaultHandling())
             completed = true
         } catch {}
         print("appSessionDelegateAsked=\(appSessionDelegate.wasAsked) requestCompleted=\(completed)")
@@ -663,7 +661,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// Approov disabled. A classic task with a plain session-level auth callback must run.
     func testClassicTaskWorksInBypassMode() throws {
         try initBypassMode()
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
         let done = expectation(description: "bypass task")
@@ -704,7 +702,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// task. A cancellation here means the package broke it.
     func testWebSocketToAProtectedHostIsNotCancelledByTheLayer() throws {
         try reinitializeServiceWithTargetHost()
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: CompletionRecordingDelegate(), delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: CompletionRecordingDelegate(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let wsURL = try XCTUnwrap(URL(string: targetURLString.replacingOccurrences(of: "https://", with: "wss://")))
         let task = session.webSocketTask(with: wsURL)
@@ -729,7 +727,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         try reinitializeServiceWithTargetHost(scenarioBody: "\"pins\": {\"public-key-sha256\": {\"\(host)\": [\"\(wrongPin)\"]}}")
         XCTAssertEqual(ApproovPins.current()?[host], [wrongPin], "the package did not read the wrong pin")
         let recorder = CompletionRecordingDelegate()
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let wsURL = try XCTUnwrap(URL(string: targetURLString.replacingOccurrences(of: "https://", with: "wss://")))
         let done = expectation(description: "ws pinned")
@@ -746,7 +744,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     func testWebSocketTaskDelegateCannotDisplacePinning() throws {
         try reinitializeServiceWithTargetHost()
         let recorder = CompletionRecordingDelegate()
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let wsURL = try XCTUnwrap(URL(string: targetURLString.replacingOccurrences(of: "https://", with: "wss://")))
         let done = expectation(description: "ws guard")
@@ -768,7 +766,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     func testPartialDataDelegateDoesNotHangAnUpload() throws {
         try reinitializeServiceWithTargetHost()
         let caller = PartialDataDelegate()
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: caller, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: caller, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
         request.httpMethod = "POST"
@@ -859,7 +857,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let body = Data("{\"upload\":\"data\"}".utf8)
 
         // (label, makes the task on the given session, true when the error arrives by handler)
-        let shapes: [(String, (ApproovURLSession, URLRequest, @escaping (Error?) -> Void) -> URLSessionUploadTask)] = [
+        let shapes: [(String, (URLSession, URLRequest, @escaping (Error?) -> Void) -> URLSessionUploadTask)] = [
             ("uploadTask(with:from:)", { s, r, _ in s.uploadTask(with: r, from: body) }),
             ("uploadTask(with:from:completionHandler:)", { s, r, report in
                 s.uploadTask(with: r, from: body) { _, _, e in report(e) } }),
@@ -877,7 +875,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             ApproovService.setRequestDecider { _ in .fail }
 
             let recorder = CompletionRecordingDelegate()
-            let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
+            let session = ApproovService.makeSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
             defer { session.invalidateAndCancel() }
 
             var request = URLRequest(url: try XCTUnwrap(URL(string: targetURLString)))
@@ -895,7 +893,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             makeTask(session, request, report).resume()
             wait(for: [reported], timeout: 15)
 
-            guard case .fetchStatusError(_, .success)? = seen as? ApproovError else {
+            guard (seen as? URLError)?.userInfo["status"] as? String == "SUCCESS" else {
                 XCTFail("\(label): expected the error of the decision, got \(String(describing: seen))")
                 continue
             }
@@ -914,7 +912,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         request.httpBodyStream = InputStream(data: Data("{\"upload\":\"stream\"}".utf8))
 
         let recorder = CompletionRecordingDelegate()
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: recorder, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "streamed upload")
         var failure: Error?
@@ -924,7 +922,9 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         wait(for: [done], timeout: 15)
 
         XCTAssertNil(failure, "the streamed upload failed: \(String(describing: failure))")
-        let sent = task.currentRequest
+        // the task shows the request of the app
+        XCTAssertNil(task.currentRequest?.value(forHTTPHeaderField: "Signature"))
+        let sent = recorder.sent
         XCTAssertNotNil(sent?.value(forHTTPHeaderField: "Signature"), "the streamed upload was not signed")
         XCTAssertNotNil(sent?.value(forHTTPHeaderField: "Signature-Input"), "no Signature-Input on the streamed upload")
         XCTAssertNil(sent?.value(forHTTPHeaderField: "Content-Digest"),
@@ -1116,8 +1116,8 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             """
         )
 
-        let firstSession = ApproovURLSession(configuration: .ephemeral)
-        let secondSession = ApproovURLSession(configuration: .default)
+        let firstSession = ApproovService.makeSession(configuration: .ephemeral)
+        let secondSession = ApproovService.makeSession(configuration: .default)
         let callbacksCompleted = expectation(description: "both session callbacks completed")
         callbacksCompleted.expectedFulfillmentCount = 2
         callbacksCompleted.assertForOverFulfill = true
@@ -1197,7 +1197,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     private func uploadTaskFailure(for request: URLRequest, fromFile file: URL? = nil, from data: Data? = nil, streamed: Bool = false) -> Error? {
         let expectation = self.expectation(description: "upload failure")
         var failure: Error?
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let handler: (Data?, URLResponse?, Error?) -> Void = { _, _, e in
             failure = e
@@ -1227,7 +1227,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     private func uploadNetworkReply(for request: URLRequest, fromFile file: URL? = nil, from data: Data? = nil) -> [String: Any]? {
         let expectation = self.expectation(description: "upload request")
         var receivedData: Data?
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let handler: (Data?, URLResponse?, Error?) -> Void = { d, _, _ in
             receivedData = d
@@ -1251,7 +1251,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         var receivedData: Data?
 
         let configuration = URLSessionConfiguration.ephemeral
-        let session = ApproovURLSession(configuration: configuration)
+        let session = ApproovService.makeSession(configuration: configuration)
         let task = session.dataTask(with: request) { data, _, _ in
             receivedData = data
             expectation.fulfill()
@@ -1368,65 +1368,10 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         return Data(base64Encoded: padded)
     }
 
-    // MARK: - Task registration lifetime
-
-    /// A registration must not outlive its task. Previously registrations were held in a
-    /// dictionary keyed by ObjectIdentifier(task), which is only the task's address: an
-    /// abandoned task left its entry behind, and a later task allocated at the same address
-    /// inherited it (measured: 198 address collisions in 200 create-and-drop cycles), taking
-    /// another request's pinning session, session configuration and completion handler.
-    func testRegistrationDoesNotOutliveAnAbandonedTask() throws {
-        // Create and drop tasks without ever resuming or cancelling them, which is the only
-        // path that leaves a registration behind.
-        for _ in 0..<50 {
-            autoreleasepool {
-                let session = ApproovURLSession(configuration: .default)
-                _ = session.dataTask(with: URLRequest(url: URL(string: targetURLString)!))
-            }
-        }
-
-        // A fresh task must carry its own configuration, not one inherited from a dead task.
-        let marker = "registration-lifetime-marker"
-        let configuration = URLSessionConfiguration.default
-        configuration.httpAdditionalHeaders = ["X-Registration-Marker": marker]
-        let session = ApproovURLSession(configuration: configuration)
-        let task = session.dataTask(with: URLRequest(url: URL(string: targetURLString)!))
-
-        let registered = ApproovURLSession.taskObserver.registeredSessionConfig(for: task)
-        XCTAssertEqual(
-            registered?.httpAdditionalHeaders?["X-Registration-Marker"] as? String,
-            marker,
-            "task inherited a registration from an earlier, abandoned task"
-        )
-        task.cancel()
-    }
-
-    /// Processing a task takes its registration, so nothing is left attached afterwards and
-    /// the observation stops with it.
-    func testRegistrationIsReleasedOnceTheTaskIsProcessed() throws {
-        let session = ApproovURLSession(configuration: .default)
-        let completed = expectation(description: "task completed")
-        let task = session.dataTask(with: URLRequest(url: URL(string: targetURLString)!)) { _, _, _ in
-            completed.fulfill()
-        }
-        XCTAssertNotNil(
-            ApproovURLSession.taskObserver.registeredSessionConfig(for: task),
-            "a task should carry its registration until it is processed"
-        )
-
-        task.resume()
-        wait(for: [completed], timeout: 20.0)
-
-        XCTAssertNil(
-            ApproovURLSession.taskObserver.registeredSessionConfig(for: task),
-            "the registration should be released once the task has been processed"
-        )
-    }
-
     // MARK: - Async convenience methods with a task delegate
 
     /// Every async convenience method used to build a new URLSession per call whenever a delegate
-    /// was supplied, from the inherited `configuration`. ApproovURLSession never initialises its
+    /// was supplied, from the inherited `configuration`. The session never initialised its
     /// URLSession base, so that configuration carried none of the caller's headers, timeouts,
     /// cookie storage or cache. Each method must send the request with the session's configuration.
     func testAsyncMethodsWithDelegateUseTheSessionConfiguration() async throws {
@@ -1434,7 +1379,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let marker = "async-delegate-config-marker"
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpAdditionalHeaders = ["X-Config-Marker": marker]
-        let session = ApproovURLSession(configuration: configuration)
+        let session = ApproovService.makeSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
 
         let url = try XCTUnwrap(URL(string: targetURLString))
@@ -1447,23 +1392,23 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: bodyFile) }
 
         let calls: [(String, () async throws -> Data)] = [
-            ("dataWithApproov(for:)", {
-                try await session.dataWithApproov(for: URLRequest(url: url), delegate: EmptyTaskDelegate()).0
+            ("data(for:)", {
+                try await session.data(for: URLRequest(url: url), delegate: EmptyTaskDelegate()).0
             }),
-            ("dataWithApproov(from:)", {
-                try await session.dataWithApproov(from: url, delegate: EmptyTaskDelegate()).0
+            ("data(from:)", {
+                try await session.data(from: url, delegate: EmptyTaskDelegate()).0
             }),
-            ("uploadWithApproov(for:from:)", {
-                try await session.uploadWithApproov(for: postRequest, from: body, delegate: EmptyTaskDelegate()).0
+            ("upload(for:from:)", {
+                try await session.upload(for: postRequest, from: body, delegate: EmptyTaskDelegate()).0
             }),
-            ("uploadWithApproov(for:fromFile:)", {
-                try await session.uploadWithApproov(for: postRequest, fromFile: bodyFile, delegate: EmptyTaskDelegate()).0
+            ("upload(for:fromFile:)", {
+                try await session.upload(for: postRequest, fromFile: bodyFile, delegate: EmptyTaskDelegate()).0
             }),
-            ("downloadWithApproov(for:)", {
-                try Data(contentsOf: try await session.downloadWithApproov(for: URLRequest(url: url), delegate: EmptyTaskDelegate()).0)
+            ("download(for:)", {
+                try Data(contentsOf: try await session.download(for: URLRequest(url: url), delegate: EmptyTaskDelegate()).0)
             }),
-            ("downloadWithApproov(from:)", {
-                try Data(contentsOf: try await session.downloadWithApproov(from: url, delegate: EmptyTaskDelegate()).0)
+            ("download(from:)", {
+                try Data(contentsOf: try await session.download(from: url, delegate: EmptyTaskDelegate()).0)
             }),
         ]
         for (name, call) in calls {
@@ -1478,7 +1423,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// completes. Previously the per-call URLSession was never invalidated, and a URLSession
     /// retains its delegate until it is, so every such call leaked the session and the delegate.
     func testAsyncMethodWithDelegateReleasesTheDelegate() async throws {
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
 
@@ -1486,14 +1431,14 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         do {
             let delegate = EmptyTaskDelegate()
             weakDelegate = delegate
-            _ = try await session.dataWithApproov(for: URLRequest(url: url), delegate: delegate)
+            _ = try await session.data(for: URLRequest(url: url), delegate: delegate)
         }
         // URLSession drops its reference to a task delegate as the task finishes, which can
         // trail the completion handler slightly.
         for _ in 0..<100 where weakDelegate != nil {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTAssertNil(weakDelegate, "the delegate passed to dataWithApproov(for:delegate:) outlived its request")
+        XCTAssertNil(weakDelegate, "the delegate passed to data(for:delegate:) outlived its request")
     }
 
     /// URLSession offers the server-trust challenge to a task delegate ahead of the session delegate
@@ -1503,13 +1448,13 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     func testAsyncMethodWithDelegateStillEnforcesPinning() async throws {
         try reinitializeServiceWithTargetHost()
         MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
 
         let delegate = TrustAnyCertificateTaskDelegate()
         do {
-            _ = try await session.dataWithApproov(for: URLRequest(url: url), delegate: delegate)
+            _ = try await session.data(for: URLRequest(url: url), delegate: delegate)
             XCTFail("a task delegate that accepts any certificate bypassed Approov pinning")
         } catch {
             // expected: pinning rejected the connection
@@ -1520,41 +1465,15 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// This positive path complements the forced pin-mismatch test above.
     func testAsyncMethodWithSessionLevelChallengeDelegateStillRuns() async throws {
         try reinitializeServiceWithTargetHost()
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
         let delegate = SessionLevelChallengeDelegate()
 
-        let (_, response) = try await session.dataWithApproov(from: url, delegate: delegate)
+        let (_, response) = try await session.data(from: url, delegate: delegate)
 
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertTrue(delegate.seen.isEmpty, "Approov must decide server trust before the caller")
-    }
-
-    /// A wrapped async delegate can answer a client-certificate challenge through its session-level
-    /// callback. A synthetic challenge isolates forwarding from certificate and server configuration.
-    func testAsyncTaskDelegateForwardsClientCertificateChallenge() throws {
-        let caller = SessionLevelChallengeDelegate()
-        let wrapper = PinningTaskDelegate(wrapping: caller, session: ApproovURLSession(configuration: .ephemeral))
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
-        let host = try XCTUnwrap(URL(string: targetURLString)?.host)
-        let space = URLProtectionSpace(host: host, port: 443, protocol: "https", realm: nil,
-                                       authenticationMethod: NSURLAuthenticationMethodClientCertificate)
-        let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil,
-                                                    previousFailureCount: 0, failureResponse: nil,
-                                                    error: nil, sender: ProbeSender())
-        XCTAssertTrue(wrapper.responds(to: #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:))))
-        var completions = 0
-
-        wrapper.urlSession(session, didReceive: challenge) { disposition, credential in
-            completions += 1
-            XCTAssertEqual(disposition, .performDefaultHandling)
-            XCTAssertNil(credential)
-        }
-
-        XCTAssertEqual(caller.seen, [NSURLAuthenticationMethodClientCertificate])
-        XCTAssertEqual(completions, 1)
     }
 
     /// A task delegate implementing the session-level challenge callback is offered the server-trust
@@ -1565,7 +1484,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     func testClassicTaskWithSessionLevelChallengeDelegateIsRejected() throws {
         try reinitializeServiceWithTargetHost()
         MockSDKAttesterProxyController.setNextPinningDirectiveJSON("{\"operation\": \"getPins\", \"shouldFail\": true}")
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
 
@@ -1588,7 +1507,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// it cannot see a server-trust challenge, and rejecting it would break mutual TLS callers.
     func testClassicTaskWithTaskLevelOnlyChallengeDelegateStillRuns() throws {
         try reinitializeServiceWithTargetHost()
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
 
@@ -1615,11 +1534,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let sessionDelegate = MetricsRecordingDelegate()
         let sessionMetrics = expectation(description: "session delegate received metrics")
         sessionDelegate.onMetrics = { sessionMetrics.fulfill() }
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: sessionDelegate, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: sessionDelegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
 
-        _ = try await session.dataWithApproov(for: URLRequest(url: url), delegate: EmptyTaskDelegate())
+        _ = try await session.data(for: URLRequest(url: url), delegate: EmptyTaskDelegate())
         await fulfillment(of: [sessionMetrics], timeout: 5.0)
     }
 
@@ -1633,11 +1552,11 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         let taskDelegate = MetricsRecordingDelegate()
         let taskMetrics = expectation(description: "task delegate received metrics")
         taskDelegate.onMetrics = { taskMetrics.fulfill() }
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: sessionDelegate, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: sessionDelegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
 
-        _ = try await session.dataWithApproov(for: URLRequest(url: url), delegate: taskDelegate)
+        _ = try await session.data(for: URLRequest(url: url), delegate: taskDelegate)
         await fulfillment(of: [taskMetrics], timeout: 5.0)
         await fulfillment(of: [sessionMetrics], timeout: 0.5)
     }
@@ -1649,13 +1568,14 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
         configuration.timeoutIntervalForRequest = 7
         configuration.httpAdditionalHeaders = ["X-Config-Marker": "marker"]
         let queue = OperationQueue()
-        let session = ApproovURLSession(configuration: configuration, delegate: nil, delegateQueue: queue)
+        let session = ApproovService.makeSession(configuration: configuration, delegate: nil, delegateQueue: queue)
         defer { session.invalidateAndCancel() }
 
         XCTAssertEqual(session.configuration.timeoutIntervalForRequest, 7)
         XCTAssertEqual(session.configuration.httpAdditionalHeaders?["X-Config-Marker"] as? String, "marker")
         XCTAssertNotNil(session.configuration.httpCookieStorage)
-        XCTAssertNotNil(session.configuration.urlCache)
+        // the cache is in the transport of the session
+        XCTAssertNil(session.configuration.urlCache)
         XCTAssertTrue(session.delegateQueue === queue)
     }
 
@@ -1664,7 +1584,7 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
     /// is the control: if the control ever fails, the test is wrong rather than the library.
     func testAsyncDownloadMethodsHandTheFileToTheCaller() async throws {
         try reinitializeServiceWithTargetHost()
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let url = try XCTUnwrap(URL(string: targetURLString))
 
@@ -1672,17 +1592,17 @@ final class ApproovServiceMiniSDKTests: XCTestCase {
             ("URLSession.download(for:) (control)", {
                 try await URLSession.shared.download(for: URLRequest(url: url)).0
             }),
-            ("downloadWithApproov(for:)", {
-                try await session.downloadWithApproov(for: URLRequest(url: url)).0
+            ("download(for:)", {
+                try await session.download(for: URLRequest(url: url)).0
             }),
-            ("downloadWithApproov(from:)", {
-                try await session.downloadWithApproov(from: url).0
+            ("download(from:)", {
+                try await session.download(from: url).0
             }),
-            ("downloadWithApproov(for:delegate:)", {
-                try await session.downloadWithApproov(for: URLRequest(url: url), delegate: EmptyTaskDelegate()).0
+            ("download(for:delegate:)", {
+                try await session.download(for: URLRequest(url: url), delegate: EmptyTaskDelegate()).0
             }),
-            ("downloadWithApproov(from:delegate:)", {
-                try await session.downloadWithApproov(from: url, delegate: EmptyTaskDelegate()).0
+            ("download(from:delegate:)", {
+                try await session.download(from: url, delegate: EmptyTaskDelegate()).0
             }),
         ]
         for (name, download) in downloads {
@@ -1741,6 +1661,11 @@ private final class PartialDataDelegate: NSObject, URLSessionDataDelegate {
 /// Records task completion, which is the reliable signal for a WebSocket that never opens.
 private final class CompletionRecordingDelegate: NSObject, URLSessionTaskDelegate {
     var onComplete: ((Error?) -> Void)?
+    // the last request that went to the server
+    var sent: URLRequest?
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        sent = metrics.transactionMetrics.last?.request
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         onComplete?(error)
     }

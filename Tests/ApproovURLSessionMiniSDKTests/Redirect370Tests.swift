@@ -56,7 +56,7 @@ final class Redirect370Tests: XCTestCase {
 
     // sends a request and returns the echo of the last hop: its headers, lower-cased, URL and method
     private func send(_ request: URLRequest) throws -> (headers: [String: String], url: String, method: String) {
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var body: Data?
@@ -106,23 +106,14 @@ final class Redirect370Tests: XCTestCase {
         let first = try ApproovService.process(request, sessionConfig: nil)
         XCTAssertNotNil(first.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertNotNil(first.value(forHTTPHeaderField: "Signature"))
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
         // URLSession gives the target the headers of the redirected request
-        let task = session.dataTask(with: first)
         var target = first
         target.url = URL(string: "https://secrets.example.test/landing")
-        let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(first.url), statusCode: 307, httpVersion: "HTTP/1.1",
-                                                     headerFields: ["Location": "https://secrets.example.test/landing"]))
         MockSDKAttesterProxyController.setNextAttestationDirectiveJSON(
             "{\"operation\": \"fetchApproovToken\", \"response\": {\"status\": \"UNPROTECTED_URL\"}}")
-        let done = expectation(description: "redirect")
-        var sent: URLRequest?
-        PinningURLSessionDelegate(with: nil).urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: target) {
-            sent = $0
-            done.fulfill()
-        }
-        wait(for: [done], timeout: 20)
+        let followUp = ApproovService.redirectRequest(target, record: ApproovService.protectionRecord(of: first), sessionConfig: nil)
+        XCTAssertEqual(followUp.value(forHTTPHeaderField: "Api-Key"), "own-key")
+        let sent: URLRequest? = try ApproovService.process(followUp, sessionConfig: nil)
         XCTAssertEqual(sent?.url, target.url)
         XCTAssertNil(sent?.value(forHTTPHeaderField: "Approov-Token"))
         XCTAssertNil(sent?.value(forHTTPHeaderField: "Signature"))
@@ -144,7 +135,7 @@ final class Redirect370Tests: XCTestCase {
 
     // sends a request and returns the echo of the last hop as JSON
     private func sendForEcho(_ request: URLRequest) throws -> [String: Any] {
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var body: Data?
@@ -217,7 +208,7 @@ final class Redirect370Tests: XCTestCase {
         let delegate = BodyRedirectDelegate()
         delegate.replacement = replacement
         delegate.done = expectation(description: "request")
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         session.dataTask(with: request).resume()
         wait(for: [delegate.done!], timeout: 20)
@@ -355,7 +346,7 @@ final class Redirect370Tests: XCTestCase {
         RedirectServer.received = []
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [RedirectServer.self]
-        let session = ApproovURLSession(configuration: configuration)
+        let session = ApproovService.makeSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         session.dataTask(with: again) { _, _, error in XCTAssertNil(error); done.fulfill() }.resume()
@@ -399,7 +390,7 @@ final class Redirect370Tests: XCTestCase {
     func testTheAppsRedirectDelegateSeesTheStrippedRequestAndItsChoiceIsProtected() throws {
         let delegate = RedirectingDelegate()
         delegate.done = expectation(description: "request")
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         session.dataTask(with: try redirect(to: base + "/after-redirect", status: 302)).resume()
         wait(for: [delegate.done!], timeout: 20)
@@ -424,10 +415,8 @@ final class Redirect370Tests: XCTestCase {
     }
 
     private func isStopped(_ error: Error?) -> Bool {
-        guard case .fetchStatusError(_, .success)? = error as? ApproovError else {
-            return false
-        }
-        return true
+        let error = error as? URLError
+        return error?.code == .unknown && error?.userInfo["status"] as? String == "SUCCESS"
     }
 
     // a task delegate that follows every redirect with the request it is given, and records it
@@ -450,7 +439,7 @@ final class Redirect370Tests: XCTestCase {
         stopTheFollowUp()
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        let session = ApproovURLSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
+        let session = ApproovService.makeSession(configuration: .ephemeral, delegate: nil, delegateQueue: queue)
         defer { session.invalidateAndCancel() }
         let done = expectation(description: "request")
         var failure: Error?
@@ -470,10 +459,10 @@ final class Redirect370Tests: XCTestCase {
 
     func testARefusedRedirectReportsTheDecisionToAnAsyncCaller() async throws {
         stopTheFollowUp()
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         do {
-            let (_, response) = try await session.dataWithApproov(for: try redirect(to: base + "/after-redirect", status: 302))
+            let (_, response) = try await session.data(for: try redirect(to: base + "/after-redirect", status: 302))
             XCTFail("the refused redirect succeeded with \(response)")
         } catch {
             XCTAssertTrue(isStopped(error), "got \(error)")
@@ -482,10 +471,10 @@ final class Redirect370Tests: XCTestCase {
 
     func testATaskDelegateThatFollowsARedirectGetsItProtectedAfresh() async throws {
         let target = "https://\(try host("TESTING_REPLY_URL_UNPROTECTED"))/landing"
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let delegate = RedirectFollowingDelegate()
-        let (data, _) = try await session.dataWithApproov(for: try redirect(to: target, status: 302), delegate: delegate)
+        let (data, _) = try await session.data(for: try redirect(to: target, status: 302), delegate: delegate)
         let headers = try echoHeaders(data)
         XCTAssertNil(headers["approov-token"])
         XCTAssertNil(headers["approov-traceid"])
@@ -497,9 +486,9 @@ final class Redirect370Tests: XCTestCase {
         XCTAssertEqual(delegate.seen?.value(forHTTPHeaderField: "Api-Key"), "own-key", "the delegate saw the secret")
     }
 
-    func testAClassicTaskWithARedirectDelegateIsRejected() throws {
+    func testAClassicTaskWithARedirectDelegateGetsItsTargetWithoutTheHeadersOfThePackage() throws {
         let target = "https://\(try host("TESTING_REPLY_URL_UNPROTECTED"))/landing"
-        let session = ApproovURLSession(configuration: .ephemeral)
+        let session = ApproovService.makeSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let delegate = RedirectFollowingDelegate()
         let done = expectation(description: "request")
@@ -511,8 +500,10 @@ final class Redirect370Tests: XCTestCase {
         task.delegate = delegate
         task.resume()
         wait(for: [done], timeout: 20)
-        XCTAssertNotNil(failure, "a task delegate decided a redirect the package must protect")
-        XCTAssertNil(delegate.seen, "the request was sent")
+        XCTAssertNil(failure)
+        let seen = try XCTUnwrap(delegate.seen, "the task delegate was not asked about the redirect")
+        XCTAssertNil(seen.value(forHTTPHeaderField: "Approov-Token"))
+        XCTAssertEqual(seen.value(forHTTPHeaderField: "Api-Key"), "own-key")
     }
 
     func testAPlaceholderIsRestoredAfterTheAppWritesTheParameterNameInAnotherForm() throws {
