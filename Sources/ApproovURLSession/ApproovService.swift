@@ -1046,6 +1046,27 @@ public class ApproovService {
     }
 
     /**
+     * Puts the request of a download from resume data back as the app wrote it. An earlier version of the app can
+     * have saved a request that has what the package added. If the request has no record of it, the headers that
+     * only the package sets are removed by name.
+     *
+     * @param request is the request from the resume data
+     * @return the request without what the package added
+     */
+    static func strippingResumedRequest(_ request: URLRequest) -> URLRequest {
+        guard protectionRecord(of: request) == nil else {
+            return stripProtection(request)
+        }
+        var stripped = request
+        for name in [getTokenHeader(), getTraceIDHeader(), getStatusHeader(), "Signature", "Signature-Input", "Content-Digest"] {
+            if let name {
+                stripped.setValue(nil, forHTTPHeaderField: name)
+            }
+        }
+        return stripped
+    }
+
+    /**
      * Strips what the package added to a request it protected. A header still holding the value the package
      * installed is restored to the app's own value, or removed if the app had none, while a header the app
      * changed since is kept. In the same way, each substituted query value that is still in the URL is
