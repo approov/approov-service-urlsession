@@ -197,7 +197,6 @@ public class ApproovURLSession: URLSession {
     ) {
         // for an OS version whose delegate does not hear of a new task
         noteIdentifier(of: task)
-        PinningURLSessionDelegate.noteSession(session, of: task)
         ApproovURLSession.taskObserver.observe(
             task: task,
             sessionConfig: urlSessionConfiguration,
@@ -211,6 +210,8 @@ public class ApproovURLSession: URLSession {
                 pinningURLSessionDelegate.fail(task, in: session, with: error)
             }
         }
+        // last, because a task that is not observed counts as ready
+        PinningURLSessionDelegate.noteTask(task, in: session)
     }
     
     // MARK: URLSession dataTask

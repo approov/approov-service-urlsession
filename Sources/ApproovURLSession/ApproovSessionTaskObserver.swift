@@ -243,6 +243,14 @@ class ApproovSessionTaskObserver: NSObject {
             observedTask, &ApproovSessionTaskObserver.registrationKey) as? TaskRegistration)?.sessionConfig
     }
 
+    /// Tells if the package has finished with a task, so that the task can send its request. The task must be
+    /// one that the package observed.
+    func isReady(_ task: URLSessionTask) -> Bool {
+        registrationsLock.lock()
+        defer { registrationsLock.unlock() }
+        return objc_getAssociatedObject(task, &ApproovSessionTaskObserver.registrationKey) == nil
+    }
+
     /// The object whose state changes are reported for this task: the task itself when it is a
     /// genuine NSURLSessionTask, the task it wraps when it is a forwarding wrapper that exposes
     /// it, or nil when it is neither. The class is read with the runtime, not with isKind(of:),
@@ -392,7 +400,6 @@ class ApproovSessionTaskObserver: NSObject {
         // pipeline does not process it: fetching a token for a wss:// URL fails with "bad url", and
         // a download from resume data sends the request in that data. Resume and leave it alone.
         if registration.guardOnly {
-            PinningURLSessionDelegate.noteStart(of: task)
             finish(task, registration)
             task.resume()
             return
@@ -413,8 +420,6 @@ class ApproovSessionTaskObserver: NSObject {
                     isCancelled: { ApproovSessionTaskObserver.isCancelled(task) }
                 )
                 ApproovSessionTaskObserver.update(task, from: currentRequest, to: protected)
-                // until now the task has no connection, so a refusal before this is not its own
-                PinningURLSessionDelegate.noteStart(of: task)
                 // finished once the request is updated, so a resume held meanwhile sends the protected request
                 self.finish(task, registration)
                 self.resumeIfSuspended(task)

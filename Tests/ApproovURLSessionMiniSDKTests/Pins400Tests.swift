@@ -350,6 +350,30 @@ final class Pins400Tests: XCTestCase {
         }
     }
 
+    func testARefusalAfterTheAppCancelsATaskDoesNotChangeItsError() throws {
+        setPins([otherPin], host: "slow.example.test")
+        try initialize()
+        _ = try ApproovService.fetchToken(url: "https://slow.example.test")
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let session = ApproovURLSession(configuration: slowConfiguration(), delegate: nil, delegateQueue: queue)
+        defer { session.invalidateAndCancel() }
+        let own = session.pinnedURLSession
+        let done = expectation(description: "both tasks")
+        done.expectedFulfillmentCount = 2
+        var codes: [String: Int] = [:]
+        let first = try startSlowTask(session) { codes["first"] = ($0 as NSError?)?.code; done.fulfill() }
+        let second = try startSlowTask(session) { codes["second"] = ($0 as NSError?)?.code; done.fulfill() }
+        // the completion of the first task waits until after the refusal
+        queue.isSuspended = true
+        first.cancel()
+        XCTAssertFalse(try accepts(host: "slow.example.test", in: own))
+        second.cancel()
+        queue.isSuspended = false
+        wait(for: [done], timeout: 10)
+        XCTAssertEqual(codes, ["first": NSURLErrorCancelled, "second": NSURLErrorServerCertificateUntrusted])
+    }
+
     func testARefusalForOneTaskDoesNotChangeTheErrorOfAnotherTask() throws {
         setPins([otherPin], host: "slow.example.test")
         try initialize()
