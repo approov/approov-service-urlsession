@@ -827,6 +827,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
     // MARK: the networks that a request permits
 
     func testTheNetworksThatARequestPermits() async throws {
+        guard #available(iOS 17.0, *) else { throw XCTSkip("The parameters of a connection are available from iOS 17") }
         try initialize()
         try await both { server, session, http2 in
             // the first request has no limits, and no later one can use its connection
