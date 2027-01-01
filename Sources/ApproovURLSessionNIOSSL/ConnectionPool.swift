@@ -120,7 +120,7 @@ final class ConnectionPool: @unchecked Sendable {
     func lost(_ operation: RequestOperation, _ error: Error, isUnprocessed: Bool) {
         let reported = Self.reported(error)
         guard reported as? TransportError == .connectionLost, operation.isOnUsedConnection, !operation.isAnswered, !operation.isSentAgain,
-              operation.method == .GET || isUnprocessed, !isEnded else {
+              [.GET, .HEAD].contains(operation.method) || isUnprocessed, !isEnded else {
             return operation.finish(.failure(reported))
         }
         operation.isSentAgain = true

@@ -28,7 +28,7 @@ extension ApproovService {
      * The session has these limits:
      * - It sends http and https requests to one host and port only, and only with https. The host is a DNS name, not an
      *   IP address. The system loads other URLs, such as data: and file:, as for any URLSession.
-     * - It supports data tasks with GET or POST. Any other task or method fails.
+     * - It supports data tasks with each method except CONNECT and TRACE. Any other task fails.
      * - The body of a request and the body of a response are in memory, and each has at most 1 MiB. A body stream is not
      *   supported. The app gets the body of the response in one part, when it is complete.
      * - It does not follow a redirect. The app gets the redirect response.

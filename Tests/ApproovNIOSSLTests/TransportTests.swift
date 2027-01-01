@@ -177,6 +177,28 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try client.makeMessage(request))
     }
 
+    func testTheMethodOfAMessage() throws {
+        let client = try Transport(host: "localhost", check: IndependentCheck(accepts: { _ in true }, generation: { 0 }))
+        func message(_ method: String, _ body: String?) throws -> Message {
+            var request = URLRequest(url: URL(string: "https://localhost/")!)
+            request.httpMethod = method
+            request.httpBody = body.map { Data($0.utf8) }
+            return try client.makeMessage(request)
+        }
+        for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "patch", "X-OWN"] {
+            for body in [nil, "", "body"] {
+                let head = try message(method, body).head
+                XCTAssertEqual(head.method.rawValue, method)
+                XCTAssertEqual(head.headers["content-length"], [String(body?.utf8.count ?? 0)], method)
+            }
+        }
+        for method in ["GET", "HEAD"] {
+            for body in [nil, ""] { XCTAssertEqual(try message(method, body).head.headers["content-length"], [], method) }
+            XCTAssertThrowsError(try message(method, "body"), method)
+        }
+        for method in ["CONNECT", "TRACE", "A B", "A\r\nB", "A/B"] { XCTAssertThrowsError(try message(method, nil), method) }
+    }
+
     private func checkH2(_ version: TLSVersion, expected: String, mode: HTTPMode) async throws {
         let s = try await Loopback.start(version: version, http2: true)
         defer { s.server.close(promise: nil) }

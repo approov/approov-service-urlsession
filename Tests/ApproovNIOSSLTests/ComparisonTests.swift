@@ -19,6 +19,7 @@ import Foundation
 import XCTest
 import MockSDKTestSupport
 import NIOCore
+import NIOHTTP1
 import NIOPosix
 @testable import ApproovURLSessionPackage
 import ApproovURLSessionNIOSSL
@@ -54,6 +55,8 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
         // the names and values of the headers that the server got, with lower-case names
         var headers: [String: String] = [:]
         var byteCount = 0
+        // the first request that the server got
+        var request: ServerRequest?
     }
 
     // the result of one request on each kind of session
@@ -92,6 +95,7 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
                 }
             }
             result.byteCount = server.capture.received.count
+            result.request = server.capture.requests.first
             all.append((isNIO ? "makeNIOSSLSession" : "makeSession", result))
         }
         return all
@@ -273,6 +277,35 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
     }
 
     // MARK: HTTP
+
+    func testEachMethod() async throws {
+        try initialize()
+        for http2 in [false, true] {
+            for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "patch"] {
+                for body in [nil, "", "sample-body"] as [String?] {
+                    // GET and HEAD with a body have a test of their own
+                    if ["GET", "HEAD"].contains(method), body == "sample-body" { continue }
+                    let name = "\(method) \(body ?? "no body") \(http2)"
+                    let both = try await results(http2: http2, change: {
+                        $0.httpMethod = method
+                        $0.httpBody = body.map { Data($0.utf8) }
+                    })
+                    var lengths: [[String]] = []
+                    for (session, result) in both {
+                        XCTAssertEqual(result.status, 200, "\(name) \(session) \(String(describing: result.code))")
+                        XCTAssertEqual(result.body, method == "HEAD" ? "" : "ok", "\(name) \(session)")
+                        let request = try XCTUnwrap(result.request, "\(name) \(session)")
+                        XCTAssertEqual(request.head.method.rawValue, method, "\(name) \(session)")
+                        XCTAssertEqual(request.body, body ?? "", "\(name) \(session)")
+                        try assertSigned(request.head, "\(name) \(session)")
+                        lengths.append(request.head.headers["content-length"])
+                    }
+                    XCTAssertEqual(lengths[1], lengths[0], name)
+                    XCTAssertEqual(lengths[1], ["GET", "HEAD"].contains(method) ? [] : [String(body?.utf8.count ?? 0)], name)
+                }
+            }
+        }
+    }
 
     func testAnInformationalResponse() async throws {
         try initialize()

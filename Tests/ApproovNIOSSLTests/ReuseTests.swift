@@ -408,6 +408,44 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    func testTheMethodsThatAreSentAgain() async throws {
+        try initialize()
+        for (method, isSentAgain) in [("HEAD", true), ("PUT", false), ("PATCH", false), ("DELETE", false), ("OPTIONS", false)] {
+            try await both({ $0.connection == 0 && $0.number == 1 ? Answer(isMissing: true) : Answer() }) { server, session, http2 in
+                let name = "\(method) \(http2)"
+                var outcome = await send(session, request(server))
+                XCTAssertEqual(outcome, .ok(), name)
+                var second = request(server, "/second")
+                second.httpMethod = method
+                outcome = await send(session, second)
+                XCTAssertEqual(outcome, isSentAgain ? .ok("") : .failed(.networkConnectionLost), name)
+                let requests = server.capture.requests.filter { $0.head.uri == "/second" }
+                XCTAssertEqual(requests.map { $0.connection }, isSentAgain ? [0, 1] : [0], name)
+                XCTAssertEqual(requests.map { $0.head.method.rawValue }, Array(repeating: method, count: requests.count), name)
+                for request in requests { try assertSigned(request.head, name) }
+                // each time has new signatures
+                XCTAssertEqual(Set(requests.map { $0.head.headers["signature"] }).count, requests.count, name)
+            }
+        }
+    }
+
+    func testTheResponseToHEAD() async throws {
+        try initialize()
+        for hasLength in [true, false] {
+            try await both({ _ in Answer(hasLength: hasLength) }) { server, session, http2 in
+                var head = request(server)
+                head.httpMethod = "HEAD"
+                for _ in 0..<2 {
+                    let outcome = await send(session, head)
+                    XCTAssertEqual(outcome, .ok(""), "\(hasLength) \(http2)")
+                }
+                XCTAssertEqual(server.capture.requests.count, 2, "\(hasLength) \(http2)")
+                // without a length, HTTP/1.1 can use another connection
+                if hasLength || http2 { XCTAssertEqual(server.capture.connections, 1, "\(hasLength) \(http2)") }
+            }
+        }
+    }
+
     func testARequestIsSentAgainOnlyOnce() async throws {
         try initialize()
         try await both({ $0.head.uri == "/first" ? Answer() : Answer(isMissing: true) }) { server, session, _ in

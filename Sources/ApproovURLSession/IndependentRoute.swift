@@ -68,10 +68,10 @@ struct IndependentRoute: Sendable {
         guard let url = request.url, url.scheme?.lowercased() == "https",
               url.host?.lowercased() == host, (url.port ?? 443) == port,
               url.user == nil, url.password == nil,
-              request.httpBodyStream == nil, let method = request.httpMethod,
-              method == "POST" || (method == "GET" && request.httpBody == nil) else {
+              request.httpBodyStream == nil, let method = request.httpMethod, !["CONNECT", "TRACE"].contains(method) else {
             throw URLError(.unsupportedURL)
         }
+        if ["GET", "HEAD"].contains(method), request.httpBody?.isEmpty == false { throw URLError(.dataLengthExceedsMaximum) }
     }
 
     func execute(_ request: URLRequest, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data) {

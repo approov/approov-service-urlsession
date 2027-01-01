@@ -194,37 +194,42 @@ final class Transport: Sendable {
         }
     }
 
+    // a token of HTTP, such as a method or the name of a header
+    private static func isToken(_ text: String) -> Bool {
+        return !text.isEmpty && text.utf8.allSatisfy { (33...126).contains($0) && !"()<>@,;:\\\"/[]?={}".utf8.contains($0) }
+    }
+
     func makeMessage(_ request: URLRequest) throws -> Message {
         guard let url = request.url, let c = URLComponents(url: url, resolvingAgainstBaseURL: true),
               c.scheme?.lowercased() == "https", c.host?.lowercased() == host,
               (c.port ?? 443) == port, c.user == nil, c.password == nil,
-              request.httpBodyStream == nil, let method = request.httpMethod,
-              ["GET", "POST"].contains(method), method == "POST" || request.httpBody == nil
+              request.httpBodyStream == nil, let method = request.httpMethod, Self.isToken(method),
+              // SwiftNIO removes the length of a TRACE request, but not its body
+              !["CONNECT", "TRACE"].contains(method)
         else { throw TransportError.unsupportedRequest }
         let path = c.percentEncodedPath.isEmpty ? "/" : c.percentEncodedPath
         let target = path + (c.percentEncodedQuery.map { "?" + $0 } ?? "")
         let body = request.httpBody ?? Data()
-        guard target.hasPrefix("/"), body.count <= 1_048_576 else { throw TransportError.unsupportedRequest }
+        let hasLength = !["GET", "HEAD"].contains(method)
+        guard target.hasPrefix("/"), body.count <= 1_048_576, hasLength || body.isEmpty else { throw TransportError.unsupportedRequest }
         var headers = HTTPHeaders()
         headers.add(name: "Host", value: port == 443 && c.port == nil ? host : "\(host):\(port)")
         let reserved = ["host", "connection", "transfer-encoding", "upgrade", "expect",
                         "proxy-authorization", "proxy-connection", "te", "trailer", "keep-alive"]
         for (name, value) in request.allHTTPHeaderFields ?? [:] {
-            guard !reserved.contains(name.lowercased()), !name.isEmpty,
-                  name.utf8.allSatisfy({ (33...126).contains($0) && !"()<>@,;:\\\"/[]?={}".utf8.contains($0) }),
+            guard !reserved.contains(name.lowercased()), Self.isToken(name),
                   value.utf8.allSatisfy({ (32...126).contains($0) })
             else { throw TransportError.unsupportedRequest }
             if name.lowercased() == "content-length" {
-                guard method == "POST", value == String(body.count) else { throw TransportError.unsupportedRequest }
+                guard hasLength, value == String(body.count) else { throw TransportError.unsupportedRequest }
                 continue
             }
             headers.add(name: name, value: value)
         }
         // after the message signing, which does not cover them
         for (name, value) in DefaultHeaders.current where !headers.contains(name: name) { headers.add(name: name, value: value) }
-        if method == "POST" { headers.add(name: "Content-Length", value: String(body.count)) }
-        let head = HTTPRequestHead(version: .http1_1, method: method == "GET" ? .GET : .POST,
-                                   uri: target, headers: headers)
+        if hasLength { headers.add(name: "Content-Length", value: String(body.count)) }
+        let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: method), uri: target, headers: headers)
         return Message(url: url, head: head, body: body)
     }
 }

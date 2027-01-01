@@ -57,6 +57,9 @@ struct Answer {
     /// Sends a GOAWAY frame with this last stream before the answer.
     var goAway: HTTP2StreamID?
 
+    /// Sends the length of the body, also in the answer to HEAD, which has no body.
+    var hasLength = true
+
     var length: Int { bytes?.count ?? parts.reduce(isComplete ? 0 : 10) { $0 + $1.utf8.count } }
     var hasBody: Bool { status != 204 && status != 304 }
 }
@@ -125,9 +128,9 @@ final class Capture: @unchecked Sendable {
 typealias Respond = @Sendable (ServerRequest) -> Answer
 
 // sends the parts of a body, with a pause before each
-private func send(_ answer: Answer, on loop: EventLoop, part: @escaping (String) -> Void, end: @escaping () -> Void) {
+private func send(_ answer: Answer, isHead: Bool, on loop: EventLoop, part: @escaping (String) -> Void, end: @escaping () -> Void) {
     if answer.bytes != nil { return end() }
-    var parts = answer.hasBody ? answer.parts[...] : []
+    var parts = answer.hasBody && !isHead ? answer.parts[...] : []
     func next() {
         guard let first = parts.popFirst() else { return end() }
         guard answer.pause > 0 else { part(first); return next() }
@@ -181,9 +184,10 @@ private final class Recorder: ChannelInboundHandler {
         let body = String(decoding: rest.prefix(length), as: UTF8.self)
         text = String(decoding: rest.dropFirst(length), as: UTF8.self)
         isAnswering = true
-        write(respond(capture.record(context.channel, HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: first[0]), uri: first[1], headers: headers), body)), context)
+        let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: first[0]), uri: first[1], headers: headers)
+        write(respond(capture.record(context.channel, head, body)), isHead: head.method == .HEAD, context)
     }
-    private func write(_ answer: Answer, _ context: ChannelHandlerContext) {
+    private func write(_ answer: Answer, isHead: Bool, _ context: ChannelHandlerContext) {
         if answer.isMissing { return close(context.channel, after: answer.pause) }
         if answer.isSilent { return }
         func write(_ text: String) { context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: text)), promise: nil) }
@@ -193,17 +197,17 @@ private final class Recorder: ChannelInboundHandler {
         }
         var out = answer.isEarly ? "HTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n" : ""
         out += "HTTP/\(answer.version) \(answer.status) Status\r\n"
-        if answer.isChunked { out += "Transfer-Encoding: chunked\r\n" } else if answer.hasBody { out += "Content-Length: \(answer.length)\r\n" }
+        if answer.isChunked { out += "Transfer-Encoding: chunked\r\n" } else if answer.hasBody, answer.hasLength { out += "Content-Length: \(answer.length)\r\n" }
         for (name, value) in answer.headers { out += "\(name): \(value)\r\n" }
         out += "\r\n"
         // without a pause, the complete response is in one write
-        send(answer, on: context.eventLoop, part: { part in
+        send(answer, isHead: isHead, on: context.eventLoop, part: { part in
             out += answer.isChunked ? String(part.utf8.count, radix: 16) + "\r\n\(part)\r\n" : part
             if answer.pause > 0 { write(out); out = "" }
         }, end: {
             if answer.isComplete { self.isAnswering = false }
-            write(out + (answer.isChunked ? "0\r\n\r\n" : "") + answer.extra)
-            if let bytes = answer.bytes { context.writeAndFlush(self.wrapOutboundOut(ByteBuffer(bytes: bytes)), promise: nil) }
+            write(out + (answer.isChunked && !isHead ? "0\r\n\r\n" : "") + answer.extra)
+            if let bytes = answer.bytes, !isHead { context.writeAndFlush(self.wrapOutboundOut(ByteBuffer(bytes: bytes)), promise: nil) }
             if answer.closes { return context.close(promise: nil) }
             self.answerNext(context)
         })
@@ -233,10 +237,10 @@ private final class StreamRecorder: ChannelInboundHandler {
         case .body(let part): body += String(buffer: part)
         case .end:
             guard let head, let parent = context.channel.parent else { return }
-            answer(respond(capture.record(parent, head, body)), context, parent)
+            answer(respond(capture.record(parent, head, body)), isHead: head.method == .HEAD, context, parent)
         }
     }
-    private func answer(_ answer: Answer, _ context: ChannelHandlerContext, _ parent: Channel) {
+    private func answer(_ answer: Answer, isHead: Bool, _ context: ChannelHandlerContext, _ parent: Channel) {
         if answer.isMissing { return close(parent, after: answer.pause) }
         if let last = answer.goAway {
             parent.writeAndFlush(HTTP2Frame(streamID: .rootStream, payload: .goAway(lastStreamID: last, errorCode: .noError, opaqueData: nil)), promise: nil)
@@ -252,14 +256,14 @@ private final class StreamRecorder: ChannelInboundHandler {
             let early = HTTPResponseHead(version: .http2, status: .custom(code: 103, reasonPhrase: ""), headers: ["link": "</a>; rel=preload"])
             context.writeAndFlush(wrapOutboundOut(.head(early)), promise: nil)
         }
-        var headers = HTTPHeaders(answer.hasBody ? [("content-length", String(answer.length))] : [])
+        var headers = HTTPHeaders(answer.hasBody && answer.hasLength ? [("content-length", String(answer.length))] : [])
         for (name, value) in answer.headers { headers.add(name: name, value: value) }
         let head = HTTPResponseHead(version: .http2, status: .init(statusCode: answer.status), headers: headers)
         context.writeAndFlush(wrapOutboundOut(.head(head)), promise: nil)
-        send(answer, on: context.eventLoop, part: {
+        send(answer, isHead: isHead, on: context.eventLoop, part: {
             context.writeAndFlush(self.wrapOutboundOut(.body(.byteBuffer(ByteBuffer(string: $0)))), promise: nil)
         }, end: {
-            if let bytes = answer.bytes { context.writeAndFlush(self.wrapOutboundOut(.body(.byteBuffer(ByteBuffer(bytes: bytes)))), promise: nil) }
+            if let bytes = answer.bytes, !isHead { context.writeAndFlush(self.wrapOutboundOut(.body(.byteBuffer(ByteBuffer(bytes: bytes)))), promise: nil) }
             if answer.isComplete { context.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil) }
             // the frames go out after this event
             if answer.closes { parent.eventLoop.scheduleTask(in: .milliseconds(20)) { parent.close(promise: nil) } }

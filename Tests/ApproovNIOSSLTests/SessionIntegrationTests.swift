@@ -187,12 +187,37 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
         let s = try await Loopback.start()
         let client = session(s)
         defer { client.invalidateAndCancel(); s.server.close(promise: nil) }
-        var put = request(s)
-        put.httpMethod = "PUT"
-        await reject(client, put, .unsupportedURL)
+        var trace = request(s)
+        trace.httpMethod = "TRACE"
+        await reject(client, trace, .unsupportedURL)
         let other = URLRequest(url: URL(string: "https://127.0.0.1:\(s.port)/wrong-origin")!)
         await reject(client, other, .unsupportedURL)
         XCTAssertEqual(s.capture.connections, 0)
+    }
+
+    func testRequestsThatTheSessionDoesNotSend() async throws {
+        try initialize()
+        ApproovService.setRequestDecider { _ in
+            XCTFail("the request was processed")
+            return .proceed
+        }
+        for http2 in [false, true] {
+            let s = try await Loopback.start(http2: http2)
+            let client = session(s)
+            for (method, body, code) in [("CONNECT", nil, .unsupportedURL), ("CONNECT", "body", .unsupportedURL),
+                                         ("TRACE", nil, .unsupportedURL), ("TRACE", "body", .unsupportedURL),
+                                         ("GET", "body", .dataLengthExceedsMaximum), ("HEAD", "body", .dataLengthExceedsMaximum)]
+                as [(String, String?, URLError.Code)] {
+                var request = self.request(s)
+                request.httpMethod = method
+                request.httpBody = body.map { Data($0.utf8) }
+                await reject(client, request, code)
+            }
+            XCTAssertEqual(s.capture.connections, 0, "\(http2)")
+            XCTAssertTrue(s.capture.requests.isEmpty, "\(http2)")
+            client.invalidateAndCancel()
+            try await s.server.close().get()
+        }
     }
 }
 #endif
