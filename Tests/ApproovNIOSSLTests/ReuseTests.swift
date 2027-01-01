@@ -825,6 +825,18 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    func testTheRequestDeciderStopsARequestAfterARefusedConnection() async throws {
+        try initialize([wrongPin])
+        try await both { server, session, http2 in
+            let counter = self.onProcessing { _ in .fail }
+            let outcome = await send(session, request(server))
+            XCTAssertEqual(outcome, .failed(.unknown), "\(http2)")
+            XCTAssertEqual(counter.count, 1, "\(http2)")
+            XCTAssertEqual(server.capture.requests.count, 0, "\(http2)")
+            ApproovService.setRequestDecider(nil)
+        }
+    }
+
     func testTheRequestDeciderDoesNotRunWithoutAConnection() async throws {
         try initialize()
         let counter = onProcessing { _ in .fail }

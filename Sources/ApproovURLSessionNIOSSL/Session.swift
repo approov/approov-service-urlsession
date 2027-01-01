@@ -40,8 +40,12 @@ extension ApproovService {
      *
      * The package processes a request when it has a connection, immediately before it sends the request. If the
      * connection is lost or the pins change before or after that, it can process the request again, and the request
-     * decider can run more than once for one request. If no connection opens, the request fails with the error of the
-     * connection, such as cannotConnectToHost, and the request decider can be skipped.
+     * decider can run more than once for one request.
+     *
+     * If no connection opens, the request fails with the error of the connection, such as cannotConnectToHost, and the
+     * request decider can be skipped. If the package refuses the certificate of the server, it can process the request
+     * first, to get new pins. If that processing fails, for example because the request decider stops the request, the
+     * request fails with the error of the processing. The server gets no request in these cases.
      *
      * The timeoutInterval of a request is the time without progress, as for any URLSession.
      *
