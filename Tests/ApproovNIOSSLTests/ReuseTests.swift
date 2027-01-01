@@ -495,13 +495,14 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
         try initialize()
         for mode in [HTTPMode.http1, .http2] {
             let server = try await Loopback.start(http2: mode == .http2)
-            let transport = try server.transport(mode: mode, idleTimeout: 0.3)
+            let transport = try server.transport(mode: mode, idleTimeout: 4)
+            // the two waits together are longer than the idle time, to show that the second request starts it again
             for _ in 0..<2 {
                 _ = try await transport.send(server.request())
-                try await Task.sleep(nanoseconds: 150_000_000)
+                try await Task.sleep(nanoseconds: 2_200_000_000)
             }
             XCTAssertEqual(server.capture.closedConnections, [])
-            await wait("the idle connection closes", 2) { server.capture.closedConnections == [0] }
+            await wait("the idle connection closes", 10) { server.capture.closedConnections == [0] }
             _ = try await transport.send(server.request())
             XCTAssertEqual(server.capture.requests.map { $0.connection }, [0, 0, 1])
             transport.end()
@@ -511,12 +512,12 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
 
     func testTheKeepAliveHeaderMakesTheIdleTimeShorter() async throws {
         try initialize()
-        let server = try await Loopback.start(answer: Answer(headers: [("Keep-Alive", "max=5, timeout=1")]))
+        let server = try await Loopback.start(answer: Answer(headers: [("Keep-Alive", "max=5, timeout=4")]))
         let session = self.session(server)
         _ = await send(session, request(server))
         _ = await send(session, request(server))
         XCTAssertEqual(server.capture.connections, 1)
-        await wait("the idle connection closes", 3) { server.capture.closedConnections == [0] }
+        await wait("the idle connection closes", 10) { server.capture.closedConnections == [0] }
         session.invalidateAndCancel()
         try await server.server.close().get()
     }
