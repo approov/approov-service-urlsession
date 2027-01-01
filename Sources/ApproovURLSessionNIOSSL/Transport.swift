@@ -25,7 +25,7 @@ import NIOTransportServices
 
 enum TransportError: Error, Equatable {
     case unsupportedRequest, unexpectedConnection, refused
-    case unsupportedTLS, connectionLost, badResponse, responseTooLarge, timedOut
+    case unsupportedTLS, connectionLost, badResponse, timedOut
 }
 
 /// The error of the processing of a request, which the app gets.
@@ -85,7 +85,7 @@ final class Transport: Sendable {
     /// The connections for each set of limits, by its raw value. A request uses only those of its own limits.
     let pools: [ConnectionPool]
 
-    init(host: String, port: Int = 443, responseLimit: Int = 1_048_576, mode: HTTPMode = .http1,
+    init(host: String, port: Int = 443, mode: HTTPMode = .http1,
          idleTimeout: TimeInterval = 30, clock: @escaping @Sendable () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) },
          check: IndependentCheck) throws {
         let dns = host.lowercased()
@@ -95,7 +95,7 @@ final class Transport: Sendable {
                   (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
                     && label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
               }),
-              (1...65535).contains(port), responseLimit > 0 else { throw TransportError.unsupportedRequest }
+              (1...65535).contains(port) else { throw TransportError.unsupportedRequest }
         self.host = dns
         self.port = port
         var config = TLSConfiguration.makeClientConfiguration()
@@ -123,7 +123,7 @@ final class Transport: Sendable {
                             let tls = try NIOSSLClientHandler(context: context, serverHostname: dns,
                                                               customVerificationCallback: Self.verification(check, for: connection))
                             try pipeline.addHandler(tls)
-                            try pipeline.addHandler(ConnectionHandler(connection, tls, mode, responseLimit))
+                            try pipeline.addHandler(ConnectionHandler(connection, tls, mode))
                         }
                     }
                     .connect(host: dns, port: port).whenFailure { connection.close($0) }
@@ -211,7 +211,7 @@ final class Transport: Sendable {
         let target = path + (c.percentEncodedQuery.map { "?" + $0 } ?? "")
         let body = request.httpBody ?? Data()
         let hasLength = !["GET", "HEAD"].contains(method)
-        guard target.hasPrefix("/"), body.count <= 1_048_576, hasLength || body.isEmpty else { throw TransportError.unsupportedRequest }
+        guard target.hasPrefix("/"), hasLength || body.isEmpty else { throw TransportError.unsupportedRequest }
         var headers = HTTPHeaders()
         headers.add(name: "Host", value: port == 443 && c.port == nil ? host : "\(host):\(port)")
         let reserved = ["host", "connection", "transfer-encoding", "upgrade", "expect",

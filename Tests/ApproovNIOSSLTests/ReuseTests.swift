@@ -256,13 +256,35 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    func testLargeBodies() async throws {
+        try initialize()
+        // the content does not repeat with the size of a write, so that parts in a wrong order are found
+        let block = (0..<1_000_003).map { UInt8(97 + $0 % 23) }
+        let large = Data((0..<30).flatMap { _ in block })
+        let text = String(decoding: large, as: UTF8.self)
+        try await both({ $0.head.method == .GET ? Answer(bytes: Array(large)) : Answer() }) { server, session, http2 in
+            let (body, _) = try await session.data(for: request(server, timeout: 60))
+            // not XCTAssertEqual, which writes both values
+            XCTAssertTrue(body == large, "\(http2) \(body.count)")
+            // the test server is too slow for a large body with HTTP/1.1
+            guard http2 else { return }
+            var put = request(server, timeout: 60)
+            put.httpMethod = "PUT"
+            put.httpBody = large
+            let outcome = await send(session, put)
+            XCTAssertEqual(outcome, .ok())
+            let sent = try XCTUnwrap(server.capture.requests.last)
+            XCTAssertEqual(sent.head.headers["content-length"], [String(large.count)])
+            XCTAssertTrue(sent.body == text, "\(sent.body.utf8.count)")
+        }
+    }
+
     func testARequestThatEndsEarlyDoesNotStopTheOthers() async throws {
         try initialize()
-        let large = String(repeating: "a", count: 1_048_577)
-        for end in ["cancel", "timeout", "size"] {
+        for end in ["cancel", "timeout"] {
             try await both({ request in
                 switch request.head.uri {
-                case "/early": return end == "size" ? Answer(parts: [large]) : Answer(parts: ["a"], isComplete: false)
+                case "/early": return Answer(parts: ["a"], isComplete: false)
                 case "/slow": return Answer(parts: ["a", "b", "c", "d"], pause: 0.3)
                 default: return Answer()
                 }
@@ -272,7 +294,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                 let early = await open(session, server, first)
                 if end == "cancel" { early.cancel() }
                 var outcome = await early.value
-                XCTAssertEqual(outcome, .failed(end == "cancel" ? .cancelled : end == "timeout" ? .timedOut : .dataLengthExceedsMaximum), end)
+                XCTAssertEqual(outcome, .failed(end == "cancel" ? .cancelled : .timedOut), end)
                 outcome = await slow.value
                 XCTAssertEqual(outcome, .ok("abcd"), "\(end) \(http2)")
                 outcome = await send(session, request(server, "/next"))

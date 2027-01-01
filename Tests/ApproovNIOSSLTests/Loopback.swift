@@ -317,14 +317,14 @@ struct Loopback {
     }
 
     /// The transport with the connection check of the package. The action runs before each check.
-    func transport(limit: Int = 1024, mode: HTTPMode = .http1, idleTimeout: TimeInterval = 30,
+    func transport(mode: HTTPMode = .http1, idleTimeout: TimeInterval = 30,
                    clock: @escaping @Sendable () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) },
                    beforeCheck: @escaping @Sendable () -> Void = {}) throws -> Transport {
         let check = IndependentCheck(accepts: { [port] chain in
             beforeCheck()
             return ApproovConnectionCheck.accepts(chain: chain, host: "localhost", port: port)
         }, generation: { ApproovPins.connectionGeneration })
-        return try Transport(host: "localhost", port: port, responseLimit: limit, mode: mode, idleTimeout: idleTimeout, clock: clock, check: check)
+        return try Transport(host: "localhost", port: port, mode: mode, idleTimeout: idleTimeout, clock: clock, check: check)
     }
 
     func request(post: Bool = false, path: String = "/v1/a%2Fb?x=1&x=%2B") -> URLRequest {

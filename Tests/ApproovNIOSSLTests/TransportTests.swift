@@ -109,15 +109,6 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
         XCTAssertFalse(String(decoding: s.capture.received, as: UTF8.self).contains("/other"))
     }
 
-    func testResponseLimit() async throws {
-        let s = try await Loopback.start()
-        defer { s.server.close(promise: nil) }
-        do {
-            _ = try await s.transport(limit: 1).send(s.request())
-            XCTFail("Oversized response accepted")
-        } catch { XCTAssertEqual(error as? TransportError, .responseTooLarge) }
-    }
-
     func testHandshakeTimeout() async throws {
         let s = try await Loopback.start(stall: true)
         defer { s.server.close(promise: nil) }

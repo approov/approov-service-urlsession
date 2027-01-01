@@ -55,7 +55,6 @@ final class Connection: @unchecked Sendable {
     // the requests that the server permits at the same time; with HTTP/2, one until its settings arrive
     private var limit = 1
     private var hasSettings = false
-    private var responseLimit = 0
     private var isUsed = false
     // an HTTP/1.1 response is complete, but the bytes that came with it are not all read or the request is not all sent
     private var isSettling = false
@@ -95,7 +94,7 @@ final class Connection: @unchecked Sendable {
     }
 
     // the TLS handshake is complete
-    fileprivate func open(_ channel: Channel, _ tls: NIOSSLClientHandler, alpn: String?, mode: HTTPMode, responseLimit: Int) {
+    fileprivate func open(_ channel: Channel, _ tls: NIOSSLClientHandler, alpn: String?, mode: HTTPMode) {
         do {
             // TCP without another TLS layer below this one
             if #available(iOS 17, macOS 14, *) {
@@ -117,7 +116,7 @@ final class Connection: @unchecked Sendable {
             let pipeline = channel.pipeline.syncOperations
             if isHTTP1 {
                 try pipeline.addHTTPClientHandlers()
-                let reader = ResponseReader(self, responseLimit)
+                let reader = ResponseReader(self)
                 try pipeline.addHandler(reader)
                 self.reader = reader
             } else {
@@ -127,7 +126,6 @@ final class Connection: @unchecked Sendable {
                     inboundStreamInitializer: { stream in stream.close() })
                 try pipeline.addHandler(FrameReader(self))
             }
-            self.responseLimit = responseLimit
             state = .open
             openTimer?.cancel()
             opener?.progress()
@@ -163,7 +161,7 @@ final class Connection: @unchecked Sendable {
             channel.map { reader.write(to: $0) }
             return
         }
-        let reader = ResponseReader(self, responseLimit)
+        let reader = ResponseReader(self)
         readers.append(reader)
         reader.start(operation)
         multiplexer?.createStreamChannel { stream in
@@ -371,18 +369,16 @@ final class ConnectionHandler: ChannelInboundHandler {
     private let connection: Connection
     private let tls: NIOSSLClientHandler
     private let mode: HTTPMode
-    private let responseLimit: Int
 
-    init(_ connection: Connection, _ tls: NIOSSLClientHandler, _ mode: HTTPMode, _ responseLimit: Int) {
+    init(_ connection: Connection, _ tls: NIOSSLClientHandler, _ mode: HTTPMode) {
         self.connection = connection
         self.tls = tls
         self.mode = mode
-        self.responseLimit = responseLimit
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if case let TLSUserEvent.handshakeCompleted(alpn) = event, !connection.isOpen, !connection.isClosed {
-            connection.open(context.channel, tls, alpn: alpn, mode: mode, responseLimit: responseLimit)
+            connection.open(context.channel, tls, alpn: alpn, mode: mode)
         } else if event is NIOTSNetworkEvents.BetterPathAvailable {
             connection.retire()
         } else if let event = event as? NIOTSNetworkEvents.ViabilityUpdate, !event.isViable, context.channel.isActive {
@@ -423,7 +419,6 @@ private final class FrameReader: ChannelInboundHandler {
 private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPClientResponsePart
     private let connection: Connection
-    private let limit: Int
     /// The request, or nil if it has ended.
     var operation: RequestOperation?
     /// The HTTP/2 stream of the request.
@@ -434,10 +429,7 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
     private var head: HTTPResponseHead?
     private var bytes = Data()
 
-    init(_ connection: Connection, _ limit: Int) {
-        self.connection = connection
-        self.limit = limit
-    }
+    init(_ connection: Connection) { self.connection = connection }
 
     func start(_ operation: RequestOperation) {
         self.operation = operation
@@ -452,8 +444,10 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
         if !connection.isHTTP1 { stream = channel }
         channel.write(HTTPClientRequestPart.head(message.head), promise: nil)
         // in parts, so that a slow upload shows progress
-        var body = ByteBuffer(bytes: message.body)
-        while body.readableBytes > 0, let part = body.readSlice(length: min(1 << 16, body.readableBytes)) {
+        var body = message.body[...]
+        while !body.isEmpty {
+            let part = ByteBuffer(bytes: body.prefix(1 << 16))
+            body = body.dropFirst(1 << 16)
             let written = channel.eventLoop.makePromise(of: Void.self)
             written.futureResult.whenSuccess { operation.progress() }
             channel.write(HTTPClientRequestPart.body(.byteBuffer(part)), promise: written)
@@ -486,7 +480,6 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
             guard head == nil else { return operation.finish(.failure(TransportError.badResponse)) }
             head = response
         case .body(let chunk):
-            guard chunk.readableBytes <= limit - bytes.count else { return operation.finish(.failure(TransportError.responseTooLarge)) }
             bytes.append(contentsOf: chunk.readableBytesView)
             // only the body is progress, as for any URLSession
             operation.progress()

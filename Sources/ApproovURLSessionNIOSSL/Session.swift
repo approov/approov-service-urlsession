@@ -29,8 +29,8 @@ extension ApproovService {
      * - It sends http and https requests to one host and port only, and only with https. The host is a DNS name, not an
      *   IP address. The system loads other URLs, such as data: and file:, as for any URLSession.
      * - It supports data tasks with each method except CONNECT and TRACE. Any other task fails.
-     * - The body of a request and the body of a response are in memory, and each has at most 1 MiB. A body stream is not
-     *   supported. The app gets the body of the response in one part, when it is complete.
+     * - The body of a request and the body of a response are in memory. A body stream is not supported. The app gets the
+     *   body of the response in one part, when it is complete.
      * - It does not follow a redirect. The app gets the redirect response.
      * - It has no cookies, no cache, no proxy, no HTTP authentication and no delegate.
      * - It asks for a response without compression, unless the app sets Accept-Encoding. It does not decompress a response.
@@ -97,8 +97,6 @@ struct SessionTransport: IndependentTransport {
             }
         } catch TransportError.unsupportedRequest {
             throw URLError(.unsupportedURL)
-        } catch TransportError.responseTooLarge {
-            throw URLError(.dataLengthExceedsMaximum)
         } catch TransportError.refused {
             throw URLError(.serverCertificateUntrusted)
         } catch TransportError.connectionLost {
