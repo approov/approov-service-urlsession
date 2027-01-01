@@ -188,6 +188,15 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
         for method in ["GET", "HEAD"] {
             for body in [nil, ""] { XCTAssertEqual(try message(method, body).head.headers["content-length"], [], method) }
             XCTAssertThrowsError(try message(method, "body"), method)
+            for (length, isAccepted) in [("0", true), ("4", false), ("x", false)] {
+                var sized = request(method, nil)
+                sized.setValue(length, forHTTPHeaderField: "Content-Length")
+                if isAccepted {
+                    XCTAssertEqual(try client.makeMessage(sized).head.headers["content-length"], [length], method)
+                } else {
+                    XCTAssertThrowsError(try client.makeMessage(sized), "\(method) \(length)")
+                }
+            }
         }
         for method in ["CONNECT", "TRACE", "A B", "A\r\nB", "A/B"] { XCTAssertThrowsError(try message(method, nil), method) }
     }

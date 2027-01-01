@@ -310,6 +310,30 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    func testALengthOfZeroForGETAndHEAD() async throws {
+        try initialize()
+        for http2 in [false, true] {
+            for method in ["GET", "HEAD"] {
+                let both = try await results(http2: http2, change: {
+                    $0.httpMethod = method
+                    $0.httpBody = nil
+                    $0.setValue("0", forHTTPHeaderField: "Content-Length")
+                })
+                for (session, result) in both {
+                    let name = "\(method) \(session) \(http2)"
+                    XCTAssertEqual(result.status, 200, "\(name) \(String(describing: result.code))")
+                    let head = try XCTUnwrap(result.request, name).head
+                    XCTAssertEqual(head.headers["content-length"], ["0"], name)
+                    for signer in ["install", "account"] {
+                        let input = head.headers.first(name: "signature-input")?.components(separatedBy: ", ").first { $0.hasPrefix(signer) }
+                        XCTAssertTrue(input?.contains("\"content-length\"") ?? false, "\(name) \(signer)")
+                    }
+                    try assertSigned(head, name)
+                }
+            }
+        }
+    }
+
     func testAnInformationalResponse() async throws {
         try initialize()
         for http2 in [false, true] {

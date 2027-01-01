@@ -210,7 +210,7 @@ final class Transport: Sendable {
         let path = c.percentEncodedPath.isEmpty ? "/" : c.percentEncodedPath
         let target = path + (c.percentEncodedQuery.map { "?" + $0 } ?? "")
         let body = request.httpBody ?? Data()
-        let hasLength = !["GET", "HEAD"].contains(method)
+        var hasLength = !["GET", "HEAD"].contains(method)
         guard target.hasPrefix("/"), hasLength || body.isEmpty else { throw TransportError.unsupportedRequest }
         var headers = HTTPHeaders()
         headers.add(name: "Host", value: port == 443 && c.port == nil ? host : "\(host):\(port)")
@@ -221,7 +221,9 @@ final class Transport: Sendable {
                   value.utf8.allSatisfy({ (32...126).contains($0) })
             else { throw TransportError.unsupportedRequest }
             if name.lowercased() == "content-length" {
-                guard hasLength, value == String(body.count) else { throw TransportError.unsupportedRequest }
+                guard value == String(body.count) else { throw TransportError.unsupportedRequest }
+                // GET and HEAD have a length only if the app sets it
+                hasLength = true
                 continue
             }
             headers.add(name: name, value: value)
