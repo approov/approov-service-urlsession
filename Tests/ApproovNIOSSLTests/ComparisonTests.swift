@@ -300,16 +300,17 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
 
     func testTheTimeoutOfARequestThatWaitsForAConnection() async throws {
         try initialize()
-        // the time of the TLS handshake, the time before the body, the timeout, and the number of requests
+        // the time of the TLS handshake, the time before the body, the timeout, and the number of requests; each expected
+        // time is at least 2 seconds from the timeout, because the computer can be busy
         let cases: [(String, TimeInterval, TimeInterval, TimeInterval, Int)] = [
-            ("each connection is in use", 0, 1, 1.5, 12), ("each connection is in use, with time", 0, 1, 2.5, 12),
-            ("the connection opens", 1, 0.9, 1.4, 4), ("the connection opens too slowly", 1, 0, 0.5, 4),
+            ("each connection is in use", 0, 4, 6, 12), ("each connection is in use, with time", 0, 1, 4, 12),
+            ("the connection opens", 4, 4, 6, 4), ("the connection opens too slowly", 3, 0, 1, 4),
         ]
         for http2 in [false, true] {
-            for post in [false, true] {
-                // the cases run at the same time
-                try await withThrowingTaskGroup(of: Void.self) { group in
-                    for (name, handshake, pause, timeout, count) in cases {
+            // the cases run at the same time
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for (name, handshake, pause, timeout, count) in cases {
+                    for post in [false, true] {
                         group.addTask {
                             var all: [[String]] = []
                             for isNIO in [false, true] {
@@ -324,8 +325,8 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
                             XCTAssertEqual(all[1], all[0], "\(name), http2 \(http2), post \(post)")
                         }
                     }
-                    try await group.waitForAll()
                 }
+                try await group.waitForAll()
             }
         }
     }

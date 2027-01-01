@@ -246,16 +246,22 @@ jobs:
 
           RESULT="$RUNNER_TEMP/niossl.xcresult"
           rm -rf "$RESULT"
+          STATUS=0
           xcodebuild test -scheme ApproovURLSessionPackage-Package -destination "id=$SIMULATOR" \
-            -only-testing:ApproovNIOSSLTests -resultBundlePath "$RESULT" -quiet
-          xcrun xcresulttool get test-results summary --path "$RESULT" | python3 -c '
+            -only-testing:ApproovNIOSSLTests -resultBundlePath "$RESULT" -quiet || STATUS=$?
+          # print the summary after a failure too, because -quiet does not show why a test failed
+          { xcrun xcresulttool get test-results summary --path "$RESULT" || true; } | python3 -c '
           import json, sys
-          summary = json.load(sys.stdin)
-          passed, failed = summary["passedTests"], summary["failedTests"]
+          text, status = sys.stdin.read(), int(sys.argv[1])
+          summary = json.loads(text) if text.strip() else {}
+          passed, failed = summary.get("passedTests", 0), summary.get("failedTests", 0)
+          for failure in summary.get("testFailures", []):
+              name = failure.get("testIdentifierString") or failure.get("testName")
+              print(f"FAILED {name}: " + failure.get("failureText", "no message"))
           print(f"{passed} passed, {failed} failed")
-          if passed == 0 or failed > 0:
-              sys.exit("::error::A test failed, or no test ran")
-          '
+          if status != 0 or passed == 0 or failed > 0:
+              sys.exit(f"::error::A test failed, or no test ran (xcodebuild status {status})")
+          ' "$STATUS"
 
   # ---------------------------------------------------------------------------
   # Release readiness check (verification ONLY — never tags).
