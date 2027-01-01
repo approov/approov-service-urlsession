@@ -67,7 +67,12 @@ final class ConnectionCheck400Tests: XCTestCase {
         let host = own.map { "\"localhost\": \(list($0)), " } ?? ""
         MockSDKAttesterProxyController.loadScenarioJSON("{\"activeCase\": \"t\", \"cases\": {\"t\": {\"protectedDomains\": ["
             + (own == nil ? "" : "\"localhost\"") + "], \"pins\": {\"public-key-sha256\": {\(host)\"*\": \(list(roots))}}}}}")
-        ApproovPins.read()
+        fetchPins()
+    }
+
+    // the SDK gives new pins only after a token fetch, which fails for a host that is not an API domain
+    private func fetchPins() {
+        _ = try? ApproovService.fetchToken(url: "https://localhost/")
     }
 
     private func accepts(_ chain: [String] = [leaf, intermediate], host: String = "localhost") throws -> Bool {
@@ -112,7 +117,7 @@ final class ConnectionCheck400Tests: XCTestCase {
         ApproovService.removeExclusionURLRegex(urlRegex: "^https://localhost")
         XCTAssertFalse(try accepts())
         MockSDKAttesterProxyController.setPinsUnavailable(true)
-        ApproovPins.read()
+        fetchPins()
         XCTAssertTrue(try accepts(), "no pins to read")
         MockSDKAttesterProxyController.setPinsUnavailable(false)
     }
