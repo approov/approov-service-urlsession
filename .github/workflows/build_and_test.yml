@@ -212,6 +212,51 @@ jobs:
           sys.exit(0 if overall_ok else 1)
           EOF
 
+      # -----------------------------------------------------------------------
+      # 7. Test the optional product, which is for iOS only
+      #    It needs Swift 6.2. The step fails if no test ran.
+      # -----------------------------------------------------------------------
+      - name: Test ApproovURLSessionNIOSSL (iOS simulator)
+        if: success() || failure()
+        working-directory: approov-service-urlsession
+        run: |
+          set -euo pipefail
+          # the newest Xcode of the runner, without beta versions
+          XCODE=$(ls -d /Applications/Xcode*.app | grep -vi beta | sort -V | tail -1)
+          export DEVELOPER_DIR="$XCODE/Contents/Developer"
+          SWIFT=$(xcrun swift --version 2>/dev/null | grep -oE 'Swift version [0-9]+\.[0-9]+' | grep -oE '[0-9]+\.[0-9]+')
+          echo "$XCODE has Swift $SWIFT"
+          if [ "$(printf '6.2\n%s\n' "$SWIFT" | sort -V | head -1)" != "6.2" ]; then
+            echo "::error::The optional product needs Swift 6.2 or later"
+            exit 1
+          fi
+
+          # an iPhone with the newest iOS version
+          SIMULATOR=$(xcrun simctl list devices available --json | python3 -c '
+          import json, re, sys
+          found = [([int(n) for n in re.findall(r"\d+", runtime.split(".iOS-")[1])], device["udid"])
+                   for runtime, devices in json.load(sys.stdin)["devices"].items() if ".iOS-" in runtime
+                   for device in devices if device["name"].startswith("iPhone")]
+          print(max(found)[1] if found else "")
+          ')
+          if [ -z "$SIMULATOR" ]; then
+            echo "::error::There is no iPhone simulator"
+            exit 1
+          fi
+
+          RESULT="$RUNNER_TEMP/niossl.xcresult"
+          rm -rf "$RESULT"
+          xcodebuild test -scheme ApproovURLSessionPackage-Package -destination "id=$SIMULATOR" \
+            -only-testing:ApproovNIOSSLTests -resultBundlePath "$RESULT" -quiet
+          xcrun xcresulttool get test-results summary --path "$RESULT" | python3 -c '
+          import json, sys
+          summary = json.load(sys.stdin)
+          passed, failed = summary["passedTests"], summary["failedTests"]
+          print(f"{passed} passed, {failed} failed")
+          if passed == 0 or failed > 0:
+              sys.exit("::error::A test failed, or no test ran")
+          '
+
   # ---------------------------------------------------------------------------
   # Release readiness check (verification ONLY — never tags).
   #
