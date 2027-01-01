@@ -18,7 +18,6 @@
 import Foundation
 import XCTest
 import CryptoKit
-import Approov
 import MockSDKTestSupport
 @testable import ApproovURLSessionPackage
 import ApproovURLSessionNIOSSL
@@ -51,38 +50,66 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
         XCTAssertEqual(payload, Data("sample-body".utf8))
         let digest = Data(SHA256.hash(data: payload)).base64EncodedString()
         XCTAssertEqual(head.headers.first(name: "content-digest"), "sha-256=:\(digest):")
-        // Recreate each signature base from what reached the HTTP/2 server.
-        func member(_ header: String, _ key: String) throws -> String {
-            let field = try XCTUnwrap(head.headers.first(name: header))
-            let entry = try XCTUnwrap(field.components(separatedBy: ", ").first { $0.hasPrefix(key + "=") })
-            return String(entry.dropFirst(key.count + 1))
-        }
-        for name in ["install", "account"] {
-            let input = try member("signature-input", name)
-            let names = try XCTUnwrap(input.split(separator: ")").first).dropFirst().split(separator: " ")
-            var base = ""
-            for quoted in names {
-                let key = String(quoted.dropFirst().dropLast())
-                let value: String
-                switch key {
-                case "@method": value = head.method.rawValue
-                case "@target-uri": value = "https://" + (try XCTUnwrap(head.headers.first(name: "host"))) + head.uri
-                default: value = try XCTUnwrap(head.headers.first(name: key))
-                }
-                base += "\(quoted): \(value)\n"
-            }
-            base += "\"@signature-params\": \(input)"
-            let encoded = String(try member("signature", name).dropFirst().dropLast())
-            if name == "install" {
-                let der = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(Approov.getInstallPublicKey())))
-                let key = try P256.Signing.PublicKey(derRepresentation: der)
-                let sig = try P256.Signing.ECDSASignature(rawRepresentation: XCTUnwrap(Data(base64Encoded: encoded)))
-                XCTAssertTrue(key.isValidSignature(sig, for: Data(base.utf8)))
-            } else {
-                XCTAssertTrue(encoded == Approov.getMessageSignature(base))
-            }
-        }
+        try assertSigned(head)
         XCTAssertEqual(s.capture.connections, 1)
+    }
+
+    // the target URI that the server rebuilds is the one that the package signed
+    func testTheSignaturesCoverTheURLThatIsSent() async throws {
+        try initialize()
+        for http2 in [false, true] {
+            let s = try await Loopback.start(http2: http2)
+            let client = session(s)
+            for form in ["https://LocalHost:PORT/a", "HTTPS://localhost:PORT/a", "https://localhost:0PORT/a", "https://localhost:PORT",
+                         "https://localhost:PORT?x=1", "https://localhost:PORT/%2f%7e?y=%2f%7e", "https://localhost:PORT/a|b?c=|",
+                         "https://localhost:PORT/a?x=1#Part", "HTTPS://LOCALHOST:0PORT?Q=A%2fb#Part"] {
+                for post in [false, true] {
+                    var request = self.request(s)
+                    request.url = try XCTUnwrap(URL(string: form.replacingOccurrences(of: "PORT", with: String(s.port))), form)
+                    if !post {
+                        request.httpMethod = "GET"
+                        request.httpBody = nil
+                    }
+                    _ = try await client.data(for: request)
+                    try assertSigned(XCTUnwrap(s.capture.heads.last), "\(form) \(http2)")
+                }
+            }
+            XCTAssertEqual(s.capture.heads[9 * 2 - 1].uri, "/?Q=A%2fb")
+            XCTAssertEqual(s.capture.heads.count, 18)
+            client.invalidateAndCancel()
+            try await s.server.close().get()
+        }
+    }
+
+    func testTheFormOfTheURL() throws {
+        for (url, sent) in [("https://Example.COM:443/A%2fB?C=%7e", "https://example.com:443/A%2fB?C=%7e"),
+                            ("https://example.com:0443", "https://example.com:443"), ("HTTPS://example.com/?", "https://example.com/?"),
+                            ("https://example.com//a/../b#C", "https://example.com//a/../b#C")] {
+            let request = URLRequest(url: try XCTUnwrap(URL(string: url)))
+            XCTAssertEqual(IndependentRoute.sentForm(of: request).url?.absoluteString, sent)
+        }
+    }
+
+    func testTheEncodingOfAResponse() async throws {
+        try initialize()
+        // "ok" in gzip format
+        let bytes = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAC/8vPBgBH3dx5AgAAAA=="))
+        for http2 in [false, true] {
+            let s = try await Loopback.start(answer: Answer(headers: [("Content-Encoding", "gzip")], bytes: Array(bytes)), http2: http2)
+            let client = session(s)
+            for encoding in [nil, "gzip, br"] {
+                var request = self.request(s)
+                request.setValue(encoding, forHTTPHeaderField: "Accept-Encoding")
+                let (body, response) = try await client.data(for: request)
+                XCTAssertEqual(body, bytes)
+                XCTAssertEqual((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Encoding"), "gzip")
+                let headers = try XCTUnwrap(s.capture.heads.last).headers
+                XCTAssertEqual(headers["accept-encoding"], [encoding ?? "identity"], "\(http2)")
+                XCTAssertFalse(headers.first(name: "signature-input")?.contains("accept-encoding") ?? true)
+            }
+            client.invalidateAndCancel()
+            try await s.server.close().get()
+        }
     }
 
     func testHTTP1AndPinReplacementOnSameSession() async throws {

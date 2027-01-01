@@ -117,16 +117,18 @@ class ApproovURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
-        let request = requestOfApp(for: appTask, configuration: context.configuration)
+        let written = requestOfApp(for: appTask, configuration: context.configuration)
         // the token fetch can take a while, so it is not made on the thread of URLSession
         DispatchQueue.global(qos: .userInitiated).async {
             do {
+                var request = written
                 #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
                 if let route = context.independent {
                     guard appTask is URLSessionDataTask, !(appTask is URLSessionUploadTask) else {
                         throw URLError(.unsupportedURL)
                     }
                     try route.validate(request)
+                    request = IndependentRoute.sentForm(of: request)
                 }
                 #endif
                 var finished = try self.process(request, substitutesQuery: true)

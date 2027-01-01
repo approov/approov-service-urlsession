@@ -46,6 +46,20 @@ struct IndependentRoute: Sendable {
     let resourceTimeout: TimeInterval
     let transport: any IndependentTransport
 
+    /// Writes the URL of a request as the transport sends it, because the signatures cover the URL: the scheme and the
+    /// host in lowercase, and the port without leading zeros. The rest of the URL does not change.
+    static func sentForm(of request: URLRequest) -> URLRequest {
+        guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return request }
+        let host = parts.host?.lowercased(), port = parts.port
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = host
+        parts.port = port
+        guard let sent = parts.url, sent.absoluteString != url.absoluteString else { return request }
+        var request = request
+        request.url = sent
+        return request
+    }
+
     func validate(_ request: URLRequest) throws {
         guard let url = request.url, url.scheme?.lowercased() == "https",
               url.host?.lowercased() == host, (url.port ?? 443) == port,

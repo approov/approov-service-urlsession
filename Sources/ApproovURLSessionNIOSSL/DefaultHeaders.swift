@@ -17,10 +17,12 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
 
-/// The headers that URLSession adds to a request that does not have them.
+/// The headers that the transport adds to a request that does not have them.
 enum DefaultHeaders {
     static var current: [(String, String)] {
-        return [("Accept", "*/*"), ("Accept-Language", acceptLanguage(Locale.preferredLanguages.first ?? "en")), ("User-Agent", userAgent)]
+        // the transport does not decompress a response, and without this field a server can select any encoding
+        return [("Accept", "*/*"), ("Accept-Encoding", "identity"), ("Accept-Language", acceptLanguage(Locale.preferredLanguages.first ?? "en")),
+                ("User-Agent", userAgent)]
     }
 
     // the app, then CFNetwork, then the kernel

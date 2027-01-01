@@ -19,6 +19,7 @@ import Foundation
 import NIOCore
 import NIOHTTP2
 import NIOTransportServices
+import Network
 import XCTest
 @testable import ApproovURLSessionNIOSSL
 @testable import ApproovURLSessionPackage
@@ -334,7 +335,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             }
             var waiting = 0
             for _ in 0..<100 where waiting < 3 {
-                waiting = try await transport.pool.loop.submit { transport.pool.waiting.count }.get()
+                waiting = try await transport.loop.submit { transport.pools[0].waiting.count }.get()
                 try await Task.sleep(nanoseconds: 5_000_000)
             }
             XCTAssertEqual(waiting, 3)
@@ -558,6 +559,48 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
 
     private let notViable = NIOTSNetworkEvents.ViabilityUpdate(isViable: false)
 
+    // MARK: the networks that a request permits
+
+    func testTheNetworksThatARequestPermits() async throws {
+        try initialize()
+        try await both { server, session, http2 in
+            // the first request has no limits, and no later one can use its connection
+            _ = await send(session, request(server))
+            for index in 0..<7 {
+                let cellular = index & 4 != 0, expensive = index & 2 != 0, constrained = index & 1 != 0
+                var request = self.request(server)
+                request.allowsCellularAccess = cellular
+                request.allowsExpensiveNetworkAccess = expensive
+                request.allowsConstrainedNetworkAccess = constrained
+                for _ in 0..<2 {
+                    let outcome = await send(session, request)
+                    XCTAssertEqual(outcome, .ok())
+                }
+                let name = "\(http2) \(cellular) \(expensive) \(constrained)"
+                XCTAssertEqual(server.capture.requests.suffix(2).map { $0.connection }, [index + 1, index + 1], name)
+                let local = try XCTUnwrap(server.capture.channel(index + 1).remoteAddress?.port)
+                let channels = try await transport(session).channelsForTesting()
+                let channel = try XCTUnwrap(channels.first { $0.localAddress?.port == local }, name)
+                let connection = try await channel.getOption(NIOTSChannelOptions.connection).get()
+                let parameters = try XCTUnwrap(connection?.parameters)
+                XCTAssertEqual(parameters.prohibitedInterfaceTypes ?? [], cellular ? [] : [.cellular], name)
+                XCTAssertEqual(parameters.prohibitExpensivePaths, !expensive, name)
+                XCTAssertEqual(parameters.prohibitConstrainedPaths, !constrained, name)
+            }
+            _ = await send(session, request(server))
+            XCTAssertEqual(server.capture.requests.last?.connection, 0)
+            XCTAssertEqual(server.capture.connections, 8)
+            // the rules for the pins apply to each connection
+            self.changePins([Fixture.pin, http2 ? Fixture.rootPin : wrongPin])
+            var limited = request(server)
+            limited.allowsCellularAccess = false
+            for request in [request(server), limited, limited] { _ = await send(session, request) }
+            XCTAssertEqual(server.capture.requests.suffix(3).map { $0.connection }, [8, 9, 9], "\(http2)")
+            session.invalidateAndCancel()
+            await wait("each connection closes") { server.capture.closedConnections.count == 10 }
+        }
+    }
+
     private func transport(_ session: URLSession) throws -> Transport {
         let context = (session.delegate as? ApproovProtectedSessionDelegate)?.context
         return try XCTUnwrap((context?.independent?.transport as? SessionTransport)?.transport.get())
@@ -672,7 +715,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             }
             var waiting = 0
             for _ in 0..<100 where waiting < 3 {
-                waiting = try await transport.pool.loop.submit { transport.pool.waiting.count }.get()
+                waiting = try await transport.loop.submit { transport.pools[0].waiting.count }.get()
                 try await Task.sleep(nanoseconds: 1_000_000)
             }
             XCTAssertEqual(waiting, 3)
@@ -701,16 +744,16 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
         for http2 in [false, true] {
             let server = try await Loopback.start(http2: http2)
             let transport = try server.transport(mode: .negotiate)
-            let fired = transport.pool.loop.makePromise(of: Bool.self)
+            let fired = transport.loop.makePromise(of: Bool.self)
             let event = notViable
             // looks in each turn of the event loop, so it finds the channel before TCP connects
             @Sendable func look() {
-                guard let channel = transport.pool.connections.first?.channel else { return transport.pool.loop.execute(look) }
+                guard let channel = transport.pools[0].connections.first?.channel else { return transport.loop.execute(look) }
                 let isActive = channel.isActive
                 channel.pipeline.fireUserInboundEventTriggered(event)
                 fired.succeed(isActive)
             }
-            transport.pool.loop.execute(look)
+            transport.loop.execute(look)
             let first = try await transport.send(server.request()), second = try await transport.send(server.request())
             XCTAssertEqual([first.status, second.status], [200, 200])
             let wasActive = try await fired.futureResult.get()
@@ -749,7 +792,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                 context = (session?.delegate as? ApproovProtectedSessionDelegate)?.context
                 _ = await send(session!, request(server))
                 let transport = try XCTUnwrap((context?.independent?.transport as? SessionTransport)?.transport.get())
-                pool = transport.pool
+                pool = transport.pools[0]
                 channel = try await transport.channelsForTesting().first
                 XCTAssertNotNil(channel)
                 let open = await self.open(session!, server, request(server))

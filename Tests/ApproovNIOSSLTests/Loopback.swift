@@ -32,6 +32,8 @@ struct Answer {
     var isEarly = false
     var headers: [(String, String)] = []
     var parts = ["ok"]
+    /// Sent in place of the parts.
+    var bytes: [UInt8]?
     /// The time before each part of the body.
     var pause: TimeInterval = 0
     /// If this is false, the server waits after the last part, and the body is not complete.
@@ -55,7 +57,7 @@ struct Answer {
     /// Sends a GOAWAY frame with this last stream before the answer.
     var goAway: HTTP2StreamID?
 
-    var length: Int { parts.reduce(isComplete ? 0 : 10) { $0 + $1.utf8.count } }
+    var length: Int { bytes?.count ?? parts.reduce(isComplete ? 0 : 10) { $0 + $1.utf8.count } }
     var hasBody: Bool { status != 204 && status != 304 }
 }
 
@@ -123,6 +125,7 @@ typealias Respond = @Sendable (ServerRequest) -> Answer
 
 // sends the parts of a body, with a pause before each
 private func send(_ answer: Answer, on loop: EventLoop, part: @escaping (String) -> Void, end: @escaping () -> Void) {
+    if answer.bytes != nil { return end() }
     var parts = answer.hasBody ? answer.parts[...] : []
     func next() {
         guard let first = parts.popFirst() else { return end() }
@@ -195,6 +198,7 @@ private final class Recorder: ChannelInboundHandler {
         }, end: {
             if answer.isComplete { self.isAnswering = false }
             write(out + (answer.isChunked ? "0\r\n\r\n" : "") + answer.extra)
+            if let bytes = answer.bytes { context.writeAndFlush(self.wrapOutboundOut(ByteBuffer(bytes: bytes)), promise: nil) }
             if answer.closes { return context.close(promise: nil) }
             self.answerNext(context)
         })
@@ -250,6 +254,7 @@ private final class StreamRecorder: ChannelInboundHandler {
         send(answer, on: context.eventLoop, part: {
             context.writeAndFlush(self.wrapOutboundOut(.body(.byteBuffer(ByteBuffer(string: $0)))), promise: nil)
         }, end: {
+            if let bytes = answer.bytes { context.writeAndFlush(self.wrapOutboundOut(.body(.byteBuffer(ByteBuffer(bytes: bytes)))), promise: nil) }
             if answer.isComplete { context.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil) }
             // the frames go out after this event
             if answer.closes { parent.eventLoop.scheduleTask(in: .milliseconds(20)) { parent.close(promise: nil) } }

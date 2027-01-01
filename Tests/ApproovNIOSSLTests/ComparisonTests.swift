@@ -354,9 +354,9 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
                 XCTAssertEqual(both[1][name], both[0][name], "\(name) \(http2)")
                 XCTAssertFalse(both[1]["signature-input"]?.contains(name) ?? true, name)
             }
-            XCTAssertNil(both[1]["accept-encoding"])
+            XCTAssertEqual(both[1]["accept-encoding"], "identity")
             // each other header is the same, but not its value, because each token and signature is new
-            let ignored: Set = ["connection", "accept-encoding", "priority"]
+            let ignored: Set = ["connection", "priority"]
             XCTAssertEqual(Set(both[1].keys).subtracting(ignored), Set(both[0].keys).subtracting(ignored), "\(http2)")
             let own = try await results(http2: http2, change: {
                 for name in ["User-Agent", "Accept", "Accept-Language"] { $0.setValue("own", forHTTPHeaderField: name) }

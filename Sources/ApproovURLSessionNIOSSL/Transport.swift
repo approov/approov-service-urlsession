@@ -48,11 +48,36 @@ struct TransportResponse: Sendable {
     let httpVersion: String
 }
 
+/// The networks that a request does not permit.
+struct NetworkLimits: OptionSet, Sendable {
+    let rawValue: Int
+    static let cellular = NetworkLimits(rawValue: 1), expensive = NetworkLimits(rawValue: 2), constrained = NetworkLimits(rawValue: 4)
+    /// Each set of limits, in the order of the raw values.
+    static let all = (0..<8).map { NetworkLimits(rawValue: $0) }
+}
+
+extension NetworkLimits {
+    init(_ request: URLRequest) {
+        self = []
+        if !request.allowsCellularAccess { insert(.cellular) }
+        if !request.allowsExpensiveNetworkAccess { insert(.expensive) }
+        if !request.allowsConstrainedNetworkAccess { insert(.constrained) }
+    }
+
+    @Sendable func apply(to parameters: NWParameters) {
+        if contains(.cellular) { parameters.prohibitedInterfaceTypes = [.cellular] }
+        parameters.prohibitExpensivePaths = contains(.expensive)
+        parameters.prohibitConstrainedPaths = contains(.constrained)
+    }
+}
+
 /// Sends the requests of one session to one host.
 final class Transport: Sendable {
     let host: String
     let port: Int
-    let pool: ConnectionPool
+    let loop: EventLoop
+    /// The connections for each set of limits, by its raw value. A request uses only those of its own limits.
+    let pools: [ConnectionPool]
 
     init(host: String, port: Int = 443, responseLimit: Int = 1_048_576, mode: HTTPMode = .http1,
          idleTimeout: TimeInterval = 30, clock: @escaping @Sendable () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) },
@@ -76,23 +101,27 @@ final class Transport: Sendable {
         // the sessions of TLS are not resumed, because a resumed one does not ask for the check
         let context = try NIOSSLContext(configuration: config)
         let loop = NIOTSEventLoopGroup.singleton.next()
-        pool = ConnectionPool(loop: loop, check: check, mode: mode, idleTimeout: idleTimeout, clock: clock) { connection in
-            NIOTSConnectionBootstrap(group: loop)
-                .tcpOptions(NWProtocolTCP.Options())
-                .channelOption(NIOTSChannelOptions.waitForActivity, value: false)
-                .connectTimeout(connection.timeout)
-                .channelInitializer { channel in
-                    loop.makeCompletedFuture {
-                        guard !connection.isClosed else { throw CancellationError() }
-                        connection.channel = channel
-                        let pipeline = channel.pipeline.syncOperations
-                        let tls = try NIOSSLClientHandler(context: context, serverHostname: dns,
-                                                          customVerificationCallback: Self.verification(check, for: connection))
-                        try pipeline.addHandler(tls)
-                        try pipeline.addHandler(ConnectionHandler(connection, tls, mode, responseLimit))
+        self.loop = loop
+        pools = NetworkLimits.all.map { limits in
+            ConnectionPool(loop: loop, check: check, mode: mode, idleTimeout: idleTimeout, clock: clock) { connection in
+                NIOTSConnectionBootstrap(group: loop)
+                    .tcpOptions(NWProtocolTCP.Options())
+                    .configureNWParameters(limits.apply)
+                    .channelOption(NIOTSChannelOptions.waitForActivity, value: false)
+                    .connectTimeout(connection.timeout)
+                    .channelInitializer { channel in
+                        loop.makeCompletedFuture {
+                            guard !connection.isClosed else { throw CancellationError() }
+                            connection.channel = channel
+                            let pipeline = channel.pipeline.syncOperations
+                            let tls = try NIOSSLClientHandler(context: context, serverHostname: dns,
+                                                              customVerificationCallback: Self.verification(check, for: connection))
+                            try pipeline.addHandler(tls)
+                            try pipeline.addHandler(ConnectionHandler(connection, tls, mode, responseLimit))
+                        }
                     }
-                }
-                .connect(host: dns, port: port).whenFailure { connection.close($0) }
+                    .connect(host: dns, port: port).whenFailure { connection.close($0) }
+            }
         }
     }
 
@@ -100,8 +129,8 @@ final class Transport: Sendable {
 
     /// Closes the connections. The transport sends no more requests.
     func end() {
-        let pool = self.pool
-        pool.loop.execute { pool.end() }
+        let pools = self.pools
+        loop.execute { pools.forEach { $0.end() } }
     }
 
     // a time that is not positive or not finite is no limit
@@ -115,22 +144,23 @@ final class Transport: Sendable {
     func send(_ request: URLRequest, limit: TimeInterval = 604_800) async throws -> TransportResponse {
         try Task.checkCancellation()
         let message = try makeMessage(request)
-        let operation = RequestOperation(message, loop: pool.loop, timeout: Transport.amount(request.timeoutInterval))
+        let pool = pools[NetworkLimits(request).rawValue]
+        let operation = RequestOperation(message, loop: loop, timeout: Transport.amount(request.timeoutInterval))
         return try await withTaskCancellationHandler {
-            pool.loop.execute {
+            loop.execute {
                 guard !operation.finished else { return }
                 operation.start(limit: Transport.amount(limit))
-                self.pool.submit(operation)
+                pool.submit(operation)
             }
             return try await operation.result.futureResult.get()
         } onCancel: {
-            pool.loop.execute { operation.finish(.failure(CancellationError())) }
+            loop.execute { operation.finish(.failure(CancellationError())) }
         }
     }
 
     /// The channels that are not closed, for tests.
     func channelsForTesting() async throws -> [Channel] {
-        return try await pool.loop.submit { self.pool.connections.compactMap { $0.channel } }.get()
+        return try await loop.submit { self.pools.flatMap { $0.connections }.compactMap { $0.channel } }.get()
     }
 
     // This replaces each check of SwiftNIO SSL, also the one of the host name.

@@ -17,9 +17,12 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
 import XCTest
+import Approov
+import CryptoKit
 import MockSDKTestSupport
 @testable import ApproovURLSessionPackage
 import ApproovURLSessionNIOSSL
+import NIOHTTP1
 
 /// The set-up for the tests of the optional product. The root of the test server counts as trusted.
 class NIOSSLTestCase: XCTestCase, @unchecked Sendable {
@@ -65,6 +68,40 @@ class NIOSSLTestCase: XCTestCase, @unchecked Sendable {
     func initialize(_ own: [String]? = [Fixture.pin], roots: [String] = []) throws {
         pins(own, roots: roots)
         try ApproovService.initialize(config: "#test-account#mAxOF0ekJUOC36J5XWmVmVipOcUoEdMjhPSp2FVtyTo=", comment: nil)
+    }
+
+    /// Recreates the base of each signature from the request that the server got, and checks the signatures.
+    func assertSigned(_ head: HTTPRequestHead, _ name: String = "", line: UInt = #line) throws {
+        func member(_ header: String, _ key: String) throws -> String {
+            let field = try XCTUnwrap(head.headers.first(name: header), name, line: line)
+            let entry = try XCTUnwrap(field.components(separatedBy: ", ").first { $0.hasPrefix(key + "=") }, name, line: line)
+            return String(entry.dropFirst(key.count + 1))
+        }
+        for signer in ["install", "account"] {
+            let input = try member("signature-input", signer)
+            let names = try XCTUnwrap(input.split(separator: ")").first).dropFirst().split(separator: " ")
+            var base = ""
+            for quoted in names {
+                let key = String(quoted.dropFirst().dropLast())
+                let value: String
+                switch key {
+                case "@method": value = head.method.rawValue
+                case "@target-uri": value = "https://" + (try XCTUnwrap(head.headers.first(name: "host"))) + head.uri
+                default: value = try XCTUnwrap(head.headers.first(name: key))
+                }
+                base += "\(quoted): \(value)\n"
+            }
+            base += "\"@signature-params\": \(input)"
+            let encoded = String(try member("signature", signer).dropFirst().dropLast())
+            if signer == "install" {
+                let der = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(Approov.getInstallPublicKey())))
+                let key = try P256.Signing.PublicKey(derRepresentation: der)
+                let signature = try P256.Signing.ECDSASignature(rawRepresentation: XCTUnwrap(Data(base64Encoded: encoded)))
+                XCTAssertTrue(key.isValidSignature(signature, for: Data(base.utf8)), "\(signer) \(name)", line: line)
+            } else {
+                XCTAssertTrue(encoded == Approov.getMessageSignature(base), "\(signer) \(name)", line: line)
+            }
+        }
     }
 
     func session(_ server: Loopback, mode: HTTPMode = .negotiate) -> URLSession {
