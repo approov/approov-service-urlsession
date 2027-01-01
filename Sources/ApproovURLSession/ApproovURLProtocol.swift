@@ -21,7 +21,10 @@ import ObjectiveC
 /// Protects each http and https request of a session from ApproovService.makeSession. The session of the app, the
 /// outer one, gives the request to this protocol. The protocol processes it with ApproovService, sends the result
 /// with the transport of the session, and gives the answer to the outer session.
-class ApproovURLProtocol: URLProtocol {
+///
+/// The class is Sendable without a check by the compiler, because the fields that startLoading sets do not change after
+/// that, and the lock guards the other state.
+class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
     // the outer request must not time out by itself, because the outer session sees no upload progress and no
     // token fetch
     private static let outerTimeout: TimeInterval = 315_360_000
@@ -45,11 +48,11 @@ class ApproovURLProtocol: URLProtocol {
     // For an upload of data or a file, a request that is never sent. Its body stream is the source of a new one when
     // URLSession must send the body again.
     private var bodySource: NSURLRequest?
-    // for an upload of a stream, the stream that the outer session already got from the app
-    private var firstStream: InputStream?
 
     // guards the state below
     private let lock = NSLock()
+    // for an upload of a stream, the stream that the outer session already got from the app
+    private var firstStream: InputStream?
     private var isStopped = false
     private var exchange: ApproovExchange?
     // the last request that the package gave to the transport
@@ -181,7 +184,9 @@ class ApproovURLProtocol: URLProtocol {
                 if hasLength && !isLengthOfApp {
                     bodySource = (self.request as NSURLRequest).copy() as? NSURLRequest
                 } else {
+                    lock.lock()
                     firstStream = request.httpBodyStream
+                    lock.unlock()
                 }
             }
         }
@@ -209,14 +214,14 @@ class ApproovURLProtocol: URLProtocol {
     }
 
     private func send(_ request: URLRequest, priority: Float) {
+        lock.lock()
+        defer { lock.unlock() }
         // an upload task without a body would wait for a stream
         let isUpload = bodySource != nil || firstStream != nil
         var request = request
         if isUpload {
             request.httpBodyStream = nil
         }
-        lock.lock()
-        defer { lock.unlock() }
         guard !isStopped else {
             return
         }
@@ -383,9 +388,12 @@ extension ApproovURLProtocol: ApproovExchangeHandler {
             answer(stream)
             return
         }
-        if let stream = firstStream {
-            firstStream = nil
-            answer(stream)
+        lock.lock()
+        let first = firstStream
+        firstStream = nil
+        lock.unlock()
+        if let first {
+            answer(first)
             return
         }
         // URLSession waits without end if there is no stream, so the task fails
