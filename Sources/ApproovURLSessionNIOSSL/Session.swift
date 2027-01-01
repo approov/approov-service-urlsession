@@ -30,7 +30,6 @@ extension ApproovService {
      * - It supports data tasks with GET or POST. Any other task or method fails.
      * - The body of a request and the body of a response are in memory, and each has at most 1 MiB. A body stream is not
      *   supported. The app gets the body of the response in one part, when it is complete.
-     * - Each request opens a new connection.
      * - It does not follow a redirect. The app gets the redirect response.
      * - It has no cookies, no cache, no proxy, no HTTP authentication and no delegate.
      * - It does not ask for a compressed response, and does not decompress one.
@@ -49,45 +48,56 @@ extension ApproovService {
      * @return the session
      */
     public static func makeNIOSSLSession(host: String, port: Int = 443, mode: HTTPMode = .negotiate) -> URLSession {
-        makeIndependentSession(host: host, port: port) { independent in
-            guard let url = independent.request.url else { throw URLError(.badURL) }
-            do {
-                let transport = try Transport(host: host, port: port, mode: mode, accepts: independent.accepts)
-                let result = try await transport.send(independent.request, limit: independent.resourceTimeout)
-                var headers: [String: String] = [:]
-                for (name, value) in result.headers {
-                    let key = name.lowercased()
-                    headers[key] = headers[key].map { $0 + ", " + value } ?? value
-                }
-                guard let response = HTTPURLResponse(url: url, statusCode: result.status,
-                        httpVersion: result.httpVersion == "h2" ? "HTTP/2" : "HTTP/1.1",
-                        headerFields: headers) else { throw URLError(.badServerResponse) }
-                return (response, result.body)
-            } catch ChannelError.connectTimeout, TransportError.timedOut {
-                throw URLError(.timedOut)
-            } catch let error as NWError {
-                switch error {
-                case .dns: throw URLError(.cannotFindHost)
-                case .posix(.ENETDOWN), .posix(.ENETUNREACH): throw URLError(.notConnectedToInternet)
-                case .posix(.ETIMEDOUT): throw URLError(.timedOut)
-                default: throw URLError(.cannotConnectToHost)
-                }
-            } catch TransportError.unsupportedRequest {
-                throw URLError(.unsupportedURL)
-            } catch TransportError.responseTooLarge {
-                throw URLError(.dataLengthExceedsMaximum)
-            } catch TransportError.refused {
-                throw URLError(.serverCertificateUntrusted)
-            } catch TransportError.connectionLost {
-                throw URLError(.networkConnectionLost)
-            } catch TransportError.badResponse {
-                throw URLError(.cannotParseResponse)
-            } catch is CancellationError {
-                throw URLError(.cancelled)
-            } catch {
-                // the error of SwiftNIO is left out, because it can have data of the request
-                throw URLError(.secureConnectionFailed)
+        return makeIndependentSession(host: host, port: port) { check in
+            SessionTransport(transport: Result { try Transport(host: host, port: port, mode: mode, check: check) })
+        }
+    }
+}
+
+// gives the responses and errors of the transport in the form of URLSession
+struct SessionTransport: IndependentTransport {
+    // the error is the one of each request
+    let transport: Result<Transport, Error>
+
+    func end() { try? transport.get().end() }
+
+    func send(_ request: URLRequest, limit: TimeInterval) async throws -> (HTTPURLResponse, Data) {
+        guard let url = request.url else { throw URLError(.badURL) }
+        do {
+            let result = try await transport.get().send(request, limit: limit)
+            var headers: [String: String] = [:]
+            for (name, value) in result.headers {
+                let key = name.lowercased()
+                headers[key] = headers[key].map { $0 + ", " + value } ?? value
             }
+            guard let response = HTTPURLResponse(url: url, statusCode: result.status,
+                    httpVersion: result.httpVersion == "h2" ? "HTTP/2" : "HTTP/1.1",
+                    headerFields: headers) else { throw URLError(.badServerResponse) }
+            return (response, result.body)
+        } catch ChannelError.connectTimeout, TransportError.timedOut {
+            throw URLError(.timedOut)
+        } catch let error as NWError {
+            switch error {
+            case .dns: throw URLError(.cannotFindHost)
+            case .posix(.ENETDOWN), .posix(.ENETUNREACH): throw URLError(.notConnectedToInternet)
+            case .posix(.ETIMEDOUT): throw URLError(.timedOut)
+            default: throw URLError(.cannotConnectToHost)
+            }
+        } catch TransportError.unsupportedRequest {
+            throw URLError(.unsupportedURL)
+        } catch TransportError.responseTooLarge {
+            throw URLError(.dataLengthExceedsMaximum)
+        } catch TransportError.refused {
+            throw URLError(.serverCertificateUntrusted)
+        } catch TransportError.connectionLost {
+            throw URLError(.networkConnectionLost)
+        } catch TransportError.badResponse {
+            throw URLError(.cannotParseResponse)
+        } catch is CancellationError {
+            throw URLError(.cancelled)
+        } catch {
+            // the error of SwiftNIO is left out, because it can have data of the request
+            throw URLError(.secureConnectionFailed)
         }
     }
 }

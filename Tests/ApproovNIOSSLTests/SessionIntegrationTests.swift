@@ -91,13 +91,11 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
         let client = session(s)
         defer { client.invalidateAndCancel(); s.server.close(promise: nil) }
         _ = try await client.data(for: request(s))
-        await fulfillment(of: [s.capture.closed], timeout: 4)
         let first = s.capture.received
         let wire = String(decoding: first, as: UTF8.self).lowercased()
         XCTAssertTrue(wire.contains("approov-token: "))
         XCTAssertTrue(wire.contains("signature-input: "))
-        pins([wrongPin])
-        ApproovPins.read()
+        changePins([wrongPin])
         await reject(client, request(s), .serverCertificateUntrusted)
         await fulfillment(of: [s.capture.secondClosed], timeout: 4)
         XCTAssertEqual(s.capture.connections, 2)

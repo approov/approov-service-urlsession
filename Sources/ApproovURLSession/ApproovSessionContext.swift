@@ -69,6 +69,9 @@ final class ApproovSessionContext {
         // released outside the lock
         _ = delegate
         transport.end()
+        #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
+        independent?.transport.end()
+        #endif
         if let released {
             ApproovProtocolClasses.release(released)
         }

@@ -128,23 +128,19 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
     func testAPinOfEachCertificate() async throws {
         try initialize()
         for pin in [Fixture.pin, Fixture.intermediatePin, Fixture.rootPin] {
-            pins([pin])
-            ApproovPins.read()
+            changePins([pin])
             try await assertAccepted(pin)
         }
-        pins([wrongPin])
-        ApproovPins.read()
+        changePins([wrongPin])
         try await assertRefused("wrong pin")
     }
 
     func testTheManagedTrustRoots() async throws {
         try initialize([], roots: [Fixture.rootPin])
         try await assertAccepted("matching root")
-        pins([], roots: [wrongPin])
-        ApproovPins.read()
+        changePins([], roots: [wrongPin])
         try await assertRefused("root that does not match")
-        pins([wrongPin], roots: [Fixture.rootPin])
-        ApproovPins.read()
+        changePins([wrongPin], roots: [Fixture.rootPin])
         try await assertRefused("wrong pin with a matching root")
     }
 
@@ -155,11 +151,9 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
         trust(Fixture.other)
         try await assertRefused("another root")
         // a request without a token gets the check too
-        pins(nil)
-        ApproovPins.read()
+        changePins(nil)
         try await assertRefused("not an API domain")
-        pins([wrongPin])
-        ApproovPins.read()
+        changePins([wrongPin])
         trust(Fixture.root)
         try await assertRefused("no token", prepare: { self.nextToken("NO_NETWORK") })
     }
@@ -179,8 +173,7 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
         ApproovService.removeExclusionURLRegex(urlRegex: "^https://localhost")
         ApproovService.addExclusionURLRegex(urlRegex: "/v1/")
         try await assertRefused("excluded path")
-        pins([Fixture.pin])
-        ApproovPins.read()
+        changePins([Fixture.pin])
         try await assertAccepted("excluded path", hasToken: false)
     }
 
@@ -302,6 +295,53 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
             for (session, result) in try await results(answer: stopped, http2: http2, change: { $0.timeoutInterval = 1.2 }) {
                 XCTAssertEqual(result.code, .timedOut, "\(session) \(http2)")
             }
+        }
+    }
+
+    func testTheTimeoutOfARequestThatWaitsForAConnection() async throws {
+        try initialize()
+        // the time of the TLS handshake, the time before the body, the timeout, and the number of requests
+        let cases: [(String, TimeInterval, TimeInterval, TimeInterval, Int)] = [
+            ("each connection is in use", 0, 1, 1.5, 12), ("each connection is in use, with time", 0, 1, 2.5, 12),
+            ("the connection opens", 1, 0.9, 1.4, 4), ("the connection opens too slowly", 1, 0, 0.5, 4),
+        ]
+        for http2 in [false, true] {
+            for post in [false, true] {
+                // the cases run at the same time
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for (name, handshake, pause, timeout, count) in cases {
+                        group.addTask {
+                            var all: [[String]] = []
+                            for isNIO in [false, true] {
+                                let server = try await Loopback.start(answer: Answer(pause: pause), http2: http2, handshakeDelay: handshake)
+                                let session = isNIO ? self.session(server) : ApproovService.makeSession(configuration: .ephemeral)
+                                var request = server.request(post: post)
+                                request.timeoutInterval = timeout
+                                all.append(await self.codes(session, request, count))
+                                session.invalidateAndCancel()
+                                try await server.server.close().get()
+                            }
+                            XCTAssertEqual(all[1], all[0], "\(name), http2 \(http2), post \(post)")
+                        }
+                    }
+                    try await group.waitForAll()
+                }
+            }
+        }
+    }
+
+    // sends a request many times at the same time
+    private func codes(_ session: URLSession, _ request: URLRequest, _ count: Int) async -> [String] {
+        return await withTaskGroup(of: String.self) { group in
+            for _ in 0..<count {
+                group.addTask {
+                    do {
+                        _ = try await session.data(for: request)
+                        return "complete"
+                    } catch { return "\((error as? URLError)?.code.rawValue ?? 0)" }
+                }
+            }
+            return await group.reduce(into: [String]()) { $0.append($1) }.sorted()
         }
     }
 

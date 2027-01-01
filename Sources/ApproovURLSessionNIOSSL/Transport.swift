@@ -16,6 +16,7 @@
 
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
+import ApproovURLSessionPackage
 import Network
 import NIOCore
 import NIOHTTP1
@@ -47,17 +48,15 @@ struct TransportResponse: Sendable {
     let httpVersion: String
 }
 
-/// Sends requests to one host. Each request has its own connection, and is sent once.
-struct Transport: Sendable {
+/// Sends the requests of one session to one host.
+final class Transport: Sendable {
     let host: String
     let port: Int
-    let accepts: @Sendable ([Data]) -> Bool
-    let context: NIOSSLContext
-    let responseLimit: Int
-    let mode: HTTPMode
+    let pool: ConnectionPool
 
     init(host: String, port: Int = 443, responseLimit: Int = 1_048_576, mode: HTTPMode = .http1,
-         accepts: @escaping @Sendable ([Data]) -> Bool) throws {
+         idleTimeout: TimeInterval = 30, clock: @escaping @Sendable () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) },
+         check: IndependentCheck) throws {
         let dns = host.lowercased()
         let labels = dns.split(separator: ".", omittingEmptySubsequences: false)
         guard dns.utf8.count <= 253, dns.utf8.contains(where: { (97...122).contains($0) }),
@@ -66,18 +65,43 @@ struct Transport: Sendable {
                     && label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
               }),
               (1...65535).contains(port), responseLimit > 0 else { throw TransportError.unsupportedRequest }
-        self.mode = mode
         self.host = dns
         self.port = port
-        self.responseLimit = responseLimit
-        self.accepts = accepts
         var config = TLSConfiguration.makeClientConfiguration()
         // SwiftNIO SSL asks the callback of the handler about the certificates only with this value
         config.certificateVerification = .fullVerification
         config.minimumTLSVersion = .tlsv12
         config.applicationProtocols = mode.protocols
         config.shutdownTimeout = .seconds(1)
-        context = try NIOSSLContext(configuration: config)
+        // the sessions of TLS are not resumed, because a resumed one does not ask for the check
+        let context = try NIOSSLContext(configuration: config)
+        let loop = NIOTSEventLoopGroup.singleton.next()
+        pool = ConnectionPool(loop: loop, check: check, mode: mode, idleTimeout: idleTimeout, clock: clock) { connection in
+            NIOTSConnectionBootstrap(group: loop)
+                .tcpOptions(NWProtocolTCP.Options())
+                .channelOption(NIOTSChannelOptions.waitForActivity, value: false)
+                .connectTimeout(connection.timeout)
+                .channelInitializer { channel in
+                    loop.makeCompletedFuture {
+                        guard !connection.isClosed else { throw CancellationError() }
+                        connection.channel = channel
+                        let pipeline = channel.pipeline.syncOperations
+                        let tls = try NIOSSLClientHandler(context: context, serverHostname: dns,
+                                                          customVerificationCallback: Self.verification(check, for: connection))
+                        try pipeline.addHandler(tls)
+                        try pipeline.addHandler(ConnectionHandler(connection, tls, mode, responseLimit))
+                    }
+                }
+                .connect(host: dns, port: port).whenFailure { connection.close($0) }
+        }
+    }
+
+    deinit { end() }
+
+    /// Closes the connections. The transport sends no more requests.
+    func end() {
+        let pool = self.pool
+        pool.loop.execute { pool.end() }
     }
 
     // a time that is not positive or not finite is no limit
@@ -91,45 +115,37 @@ struct Transport: Sendable {
     func send(_ request: URLRequest, limit: TimeInterval = 604_800) async throws -> TransportResponse {
         try Task.checkCancellation()
         let message = try makeMessage(request)
-        let loop = NIOTSEventLoopGroup.singleton.next()
-        let operation = RequestOperation(loop: loop, timeout: Transport.amount(request.timeoutInterval))
+        let operation = RequestOperation(message, loop: pool.loop, timeout: Transport.amount(request.timeoutInterval))
         return try await withTaskCancellationHandler {
-            loop.execute {
+            pool.loop.execute {
                 guard !operation.finished else { return }
                 operation.start(limit: Transport.amount(limit))
-                NIOTSConnectionBootstrap(group: loop)
-                    .tcpOptions(NWProtocolTCP.Options())
-                    .channelOption(NIOTSChannelOptions.waitForActivity, value: false)
-                    .connectTimeout(operation.timeout)
-                    .channelInitializer { channel in
-                        loop.makeCompletedFuture {
-                            guard !operation.finished else { throw CancellationError() }
-                            operation.channel = channel
-                            let pipeline = channel.pipeline.syncOperations
-                            let tls = try NIOSSLClientHandler(context: context, serverHostname: host,
-                                                              customVerificationCallback: verification(for: operation))
-                            try pipeline.addHandler(tls)
-                            try pipeline.addHandler(Exchange(operation, tls, message, responseLimit, mode))
-                        }
-                    }
-                    .connect(host: host, port: port).whenFailure { operation.finish(.failure($0)) }
+                self.pool.submit(operation)
             }
             return try await operation.result.futureResult.get()
         } onCancel: {
-            loop.execute { operation.finish(.failure(CancellationError())) }
+            pool.loop.execute { operation.finish(.failure(CancellationError())) }
         }
     }
 
+    /// The channels that are not closed, for tests.
+    func channelsForTesting() async throws -> [Channel] {
+        return try await pool.loop.submit { self.pool.connections.compactMap { $0.channel } }.get()
+    }
+
     // This replaces each check of SwiftNIO SSL, also the one of the host name.
-    private func verification(for operation: RequestOperation) -> NIOSSLCustomVerificationCallback {
+    private static func verification(_ check: IndependentCheck, for connection: Connection) -> NIOSSLCustomVerificationCallback {
         return { chain, promise in
             // the check can block, so it does not run on the event loop
             DispatchQueue.global(qos: .userInitiated).async {
+                // before the check, so that a change during the check makes the connection old
+                let generation = check.generation()
                 // a certificate that cannot be read has no data, which the check refuses
-                let isAccepted = self.accepts(chain.map { Data((try? $0.toDERBytes()) ?? []) })
+                let isAccepted = check.accepts(chain.map { Data((try? $0.toDERBytes()) ?? []) })
                 promise.futureResult.eventLoop.execute {
-                    operation.isAccepted = isAccepted
-                    operation.progress()
+                    connection.generation = generation
+                    connection.isAccepted = isAccepted
+                    connection.progress()
                     promise.succeed(isAccepted ? .certificateVerified : .failed)
                 }
             }
@@ -149,7 +165,6 @@ struct Transport: Sendable {
         guard target.hasPrefix("/"), body.count <= 1_048_576 else { throw TransportError.unsupportedRequest }
         var headers = HTTPHeaders()
         headers.add(name: "Host", value: port == 443 && c.port == nil ? host : "\(host):\(port)")
-        headers.add(name: "Connection", value: "close")
         let reserved = ["host", "connection", "transfer-encoding", "upgrade", "expect",
                         "proxy-authorization", "proxy-connection", "te", "trailer", "keep-alive"]
         for (name, value) in request.allHTTPHeaderFields ?? [:] {
@@ -177,21 +192,33 @@ struct Message: Sendable {
     let body: Data
 }
 
-/// One request. Its state changes only on its event loop.
+/// One request, from the call of the app to its result. Everything here runs on the event loop.
 final class RequestOperation: @unchecked Sendable {
+    let message: Message
     let result: EventLoopPromise<TransportResponse>
-    /// The longest time without progress.
+    /// The longest time without progress. The wait for a connection is not progress, as for any URLSession.
     let timeout: TimeAmount
     private var progressTimer: Scheduled<Void>?
     private var limitTimer: Scheduled<Void>?
-    var channel: Channel?
     private(set) var finished = false
-    /// The result of the connection check, or nil before it.
-    var isAccepted: Bool?
-    /// The request goes out from now on, so a failure is not one of TLS.
-    var isSent = false
 
-    init(loop: EventLoop, timeout: TimeAmount) {
+    weak var pool: ConnectionPool?
+    /// The connection that opens for this request.
+    var opening: Connection?
+    /// The connection that the request is sent on.
+    var connection: Connection?
+    /// The connection had another request before.
+    var isOnUsedConnection = false
+    /// A byte of the response has arrived.
+    var isAnswered = false
+    var isSentAgain = false
+    /// The number of the connection that the request was sent on last.
+    var lastConnection = 0
+    /// The number of the first connection that the request can use.
+    var oldestConnection = 0
+
+    init(_ message: Message, loop: EventLoop, timeout: TimeAmount) {
+        self.message = message
         result = loop.makePromise(of: TransportResponse.self)
         self.timeout = timeout
     }
@@ -211,23 +238,15 @@ final class RequestOperation: @unchecked Sendable {
         progressTimer = finished ? nil : timer(timeout)
     }
 
-    // the error for the app does not depend on the layer that failed
-    private func reported(_ error: Error) -> Error {
-        if isAccepted == false { return TransportError.refused }
-        guard isSent, !(error is TransportError), !(error is CancellationError) else { return error }
-        if let error = error as? HTTPParserError, error != .invalidEOFState { return TransportError.badResponse }
-        return TransportError.connectionLost
-    }
-
     func finish(_ outcome: Result<TransportResponse, Error>) {
         result.futureResult.eventLoop.preconditionInEventLoop()
         guard !finished else { return }
         finished = true
         progressTimer?.cancel()
         limitTimer?.cancel()
-        channel?.close(promise: nil)
-        channel = nil
-        result.completeWith(outcome.mapError(reported))
+        result.completeWith(outcome)
+        pool?.remove(self)
+        connection?.abandon(self)
     }
 }
 #endif

@@ -30,8 +30,7 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
     func testTLS13POST() async throws {
         let s = try await Loopback.start()
         defer { s.server.close(promise: nil) }
-        pins([wrongPin, Fixture.pin])
-        ApproovPins.read()
+        changePins([wrongPin, Fixture.pin])
         let r = try await s.transport().send(s.request(post: true))
         XCTAssertEqual(r.status, 200)
         XCTAssertEqual(r.body, Data("ok".utf8))
@@ -75,8 +74,7 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
             for http2 in [true, false] {
                 for rejection in Rejection.allCases {
                     trust(rejection == .root ? Fixture.other : Fixture.root)
-                    pins([rejection == .pin ? wrongPin : Fixture.pin])
-                    ApproovPins.read()
+                    changePins([rejection == .pin ? wrongPin : Fixture.pin])
                     let leaf = rejection == .hostname ? Fixture.wrong : Fixture.good
                     let s = try await Loopback.start(version: version, chain: [leaf, Fixture.intermediate], http2: http2)
                     await assertBlocked(s, try s.transport(mode: http2 ? .http2 : .http1), expecting: .refused, "\(version) \(http2) \(rejection)")
@@ -92,8 +90,7 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
         await fulfillment(of: [s.capture.closed], timeout: 4)
         let before = s.capture.received
         XCTAssertFalse(before.isEmpty)
-        pins([wrongPin])
-        ApproovPins.read()
+        changePins([wrongPin])
         do {
             _ = try await s.transport().send(s.request(post: true))
             XCTFail("the earlier pin was used")
@@ -169,8 +166,9 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
     }
 
     func testAnotherDestinationIsNotSupported() throws {
-        XCTAssertThrowsError(try Transport(host: "127.0.0.1") { _ in true })
-        let client = try Transport(host: "localhost") { _ in true }
+        let check = IndependentCheck(accepts: { _ in true }, generation: { 0 })
+        XCTAssertThrowsError(try Transport(host: "127.0.0.1", check: check))
+        let client = try Transport(host: "localhost", check: check)
         for url in ["http://localhost/", "https://other.invalid/", "https://localhost:444/", "https://user@localhost/"] {
             XCTAssertThrowsError(try client.makeMessage(URLRequest(url: URL(string: url)!)))
         }

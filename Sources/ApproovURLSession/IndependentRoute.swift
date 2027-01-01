@@ -17,23 +17,34 @@
 #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
 import Foundation
 
-/// A finished request for the transport of the optional product, with the check of its connection.
-package struct IndependentRequest: Sendable {
-    package let request: URLRequest
-    /// Decides if the connection is accepted. It gets the DER form of each certificate, in the order that the server
+/// The connection check for a transport that opens its connections itself.
+package struct IndependentCheck: Sendable {
+    /// Decides if a connection is accepted. It gets the DER form of each certificate, in the order that the server
     /// sent them. It can block.
     package let accepts: @Sendable ([Data]) -> Bool
-    /// The longest time for the complete request.
-    package let resourceTimeout: TimeInterval
+    /// Counts the changes after which a connection that is open gets no new request.
+    package let generation: @Sendable () -> Int
+
+    package init(accepts: @escaping @Sendable ([Data]) -> Bool, generation: @escaping @Sendable () -> Int) {
+        self.accepts = accepts
+        self.generation = generation
+    }
+}
+
+/// Sends the finished requests of one session.
+package protocol IndependentTransport: Sendable {
+    /// Sends a request. The limit is the longest time for the complete request.
+    func send(_ request: URLRequest, limit: TimeInterval) async throws -> (HTTPURLResponse, Data)
+    /// Closes the connections. The transport sends no more requests.
+    func end()
 }
 
 /// Sends the requests of a session to one host with the transport of the optional product.
 struct IndependentRoute: Sendable {
-    typealias Send = @Sendable (IndependentRequest) async throws -> (HTTPURLResponse, Data)
     let host: String
     let port: Int
     let resourceTimeout: TimeInterval
-    let send: Send
+    let transport: any IndependentTransport
 
     func validate(_ request: URLRequest) throws {
         guard let url = request.url, url.scheme?.lowercased() == "https",
@@ -49,9 +60,7 @@ struct IndependentRoute: Sendable {
         try Task.checkCancellation()
         try validate(request)
         do {
-            return try await send(IndependentRequest(request: request, accepts: { [host, port] chain in
-                ApproovConnectionCheck.accepts(chain: chain, host: host, port: port)
-            }, resourceTimeout: resourceTimeout))
+            return try await transport.send(request, limit: resourceTimeout)
         } catch let error as URLError where error.code == .serverCertificateUntrusted {
             throw ApproovRequestPathError.refusedConnection(to: request.url, cause: nil)
         }
@@ -60,15 +69,17 @@ struct IndependentRoute: Sendable {
 
 extension ApproovService {
     package static func makeIndependentSession(host: String, port: Int,
-        send: @escaping @Sendable (IndependentRequest) async throws -> (HTTPURLResponse, Data)) -> URLSession {
+                                               transport: (IndependentCheck) -> any IndependentTransport) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         let context = ApproovSessionContext(configuration: configuration, delegate: nil)
+        let check = IndependentCheck(accepts: { ApproovConnectionCheck.accepts(chain: $0, host: host.lowercased(), port: port) },
+                                     generation: { ApproovPins.connectionGeneration })
         context.independent = IndependentRoute(host: host.lowercased(), port: port,
-                                               resourceTimeout: configuration.timeoutIntervalForResource, send: send)
+                                               resourceTimeout: configuration.timeoutIntervalForResource, transport: transport(check))
         return makeProtectedSession(context, delegateQueue: nil)
     }
 }

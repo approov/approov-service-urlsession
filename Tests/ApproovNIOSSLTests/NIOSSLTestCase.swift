@@ -55,6 +55,13 @@ class NIOSSLTestCase: XCTestCase, @unchecked Sendable {
         """)
     }
 
+    /// Changes the pins after initialize. The SDK gives new pins only after a token fetch, which fails for a host that is
+    /// not an API domain.
+    func changePins(_ own: [String]?, roots: [String] = []) {
+        pins(own, roots: roots)
+        _ = try? ApproovService.fetchToken(url: "https://localhost/")
+    }
+
     func initialize(_ own: [String]? = [Fixture.pin], roots: [String] = []) throws {
         pins(own, roots: roots)
         try ApproovService.initialize(config: "#test-account#mAxOF0ekJUOC36J5XWmVmVipOcUoEdMjhPSp2FVtyTo=", comment: nil)
