@@ -85,12 +85,79 @@ enum ApproovConnectionCheck {
      * @return the trust to accept the connection with, or nil if it must be refused
      */
     static func acceptedTrust(of space: URLProtectionSpace) -> SecTrust? {
+        // check we have a server trust, ignore any other challenges
+        guard let serverTrust = space.serverTrust else {
+            return nil
+        }
         initializeSPKI()
         do {
-            return try check(space)
+            return try check(serverTrust, host: space.host, port: space.port) ? serverTrust : nil
         } catch {
             ApproovService.log(.error, "ApproovService: connection check: \(error.localizedDescription)")
             return nil
+        }
+    }
+
+    /**
+     * Decides if a connection is accepted, for a transport that gives the certificates and does not check them itself.
+     * While Approov protection is off, only the trust of the operating system counts. A connection that is not
+     * accepted is logged as an error.
+     *
+     * @param chain is the DER form of each certificate, in the order that the server sent them
+     * @param host is the host of the connection
+     * @param port is the port of the connection
+     * @return true if the connection is accepted
+     */
+    static func accepts(chain: [Data], host: String, port: Int) -> Bool {
+        initializeSPKI()
+        do {
+            let certificates = chain.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+            var created: SecTrust?
+            guard !chain.isEmpty, certificates.count == chain.count,
+                  SecTrustCreateWithCertificates(certificates as CFArray, SecPolicyCreateSSL(true, host as CFString), &created) == errSecSuccess,
+                  let trust = created else {
+                throw ApproovError.pinningError(message: "Error reading the certificates of host \(host)")
+            }
+            if ApproovService.isApproovEnabled() {
+                guard try check(trust, host: host, port: port) else {
+                    return false
+                }
+            } else {
+                try evaluate(trust, host: host)
+            }
+            // the accepted chain must be for the certificate whose key the server has
+            guard let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
+                  SecCertificateCopyData(leaf) as Data == chain[0] else {
+                throw ApproovError.pinningError(message: "Error matching the certificate of host \(host)")
+            }
+            return true
+        } catch {
+            ApproovService.log(.error, "ApproovService: connection check: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    #if DEBUG
+    // root certificates that count as trusted by the operating system at a fixed date, for tests; a release build
+    // does not have this
+    struct TestAnchors {
+        let certificates: [Data]
+        let date: Date
+    }
+    static var testAnchors: TestAnchors?
+    #endif
+
+    // throws if the operating system does not trust the connection
+    private static func evaluate(_ trust: SecTrust, host: String) throws {
+        #if DEBUG
+        if let testAnchors {
+            let certificates = testAnchors.certificates.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+            SecTrustSetAnchorCertificates(trust, certificates as CFArray)
+            SecTrustSetVerifyDate(trust, testAnchors.date as CFDate)
+        }
+        #endif
+        if !SecTrustEvaluateWithError(trust, nil) {
+            throw ApproovError.pinningError(message: "Error during Certificate Trust Evaluation for host \(host)")
         }
     }
 
@@ -156,32 +223,26 @@ enum ApproovConnectionCheck {
     /**
      * Checks a connection against the trust of the operating system and then the pins.
      *
-     * @param space is the protection space of the server trust challenge
-     * @return the trust if the connection is accepted, or nil if no pin matches
+     * @param serverTrust is the trust of the connection
+     * @param host is the host of the connection
+     * @param port is the port of the connection
+     * @return true if the connection is accepted, or false if no pin matches
      * @throws ApproovError if the operating system does not trust the connection
      */
-    private static func check(_ space: URLProtectionSpace) throws -> SecTrust? {
-        // check we have a server trust, ignore any other challenges
-        guard let serverTrust = space.serverTrust else {
-            return nil
-        }
-        
+    private static func check(_ serverTrust: SecTrust, host: String, port: Int) throws -> Bool {
         // check the validity of the server cert
-        if !SecTrustEvaluateWithError(serverTrust, nil) {
-            throw ApproovError.pinningError(message: "Error during Certificate Trust Evaluation for host \(space.host)")
-        }
-        
+        try evaluate(serverTrust, host: host)
+
         // an excluded host relies on OS trust
-        let host = space.host
-        if ApproovService.isExcludedConnection(host: host, port: space.port) {
+        if ApproovService.isExcludedConnection(host: host, port: port) {
             ApproovService.log(.debug, "ApproovService: pin verification \(host) excluded")
-            return serverTrust
+            return true
         }
 
         // the connection relies on OS trust while the pins cannot be read
         guard let approovPins = ApproovPins.current() else {
             ApproovService.log(.error, "ApproovService: pin verification: pins cannot be read, so the connection to \(host) relies on OS trust")
-            return serverTrust
+            return true
         }
 
         // the pins for the host, looked up without regard to case or a trailing dot; a host that is not
@@ -195,7 +256,7 @@ enum ApproovConnectionCheck {
         }
         if !listed {
             ApproovService.log(.debug, "ApproovService: pin verification \(host) unpinned")
-            return serverTrust
+            return true
         }
         if pinsForHost.isEmpty {
             // no pins of its own, so the Managed Trust Roots apply, and with none of those either the
@@ -203,7 +264,7 @@ enum ApproovConnectionCheck {
             pinsForHost = approovPins["*"] ?? []
             if pinsForHost.isEmpty {
                 warnOfOSTrust(host: wanted, pins: approovPins)
-                return serverTrust
+                return true
             }
         }
 
@@ -222,7 +283,7 @@ enum ApproovConnectionCheck {
                 for pin in pinsForHost {
                     if publicKeyHashBase64 == pin {
                         ApproovService.log(.debug, "ApproovService: matched pin \(pin) for \(host) from \(pinsForHost.count) pins")
-                        return serverTrust
+                        return true
                     }
                 }
             }
@@ -231,9 +292,9 @@ enum ApproovConnectionCheck {
             }
         }
         
-        // we return nil if no match in current set of pins from Approov SDK and certificate chain seen during the TLS handshake
+        // not accepted if no match in current set of pins from Approov SDK and certificate chain seen during the TLS handshake
         ApproovService.log(.error, "ApproovService: pin verification failed for \(host) with no match for \(pinsForHost.count) pins")
-        return nil
+        return false
     }
 
     // logs once per host and pin set that a listed host with no pins and no Managed Trust Roots relies on
@@ -257,5 +318,8 @@ enum ApproovConnectionCheck {
         osTrustWarnings.removeAll()
         osTrustPins = [:]
         warningLock.unlock()
+        #if DEBUG
+        testAnchors = nil
+        #endif
     }
 }
