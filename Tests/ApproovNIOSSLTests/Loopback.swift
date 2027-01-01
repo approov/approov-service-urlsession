@@ -50,7 +50,7 @@ struct Answer {
     var extra = ""
     /// Resets the HTTP/2 stream in place of an answer.
     var reset: HTTP2ErrorCode?
-    /// Sends no answer on the HTTP/2 stream.
+    /// Sends no answer, and leaves the connection open.
     var isSilent = false
     /// Sends a GOAWAY frame with this last stream before the answer.
     var goAway: HTTP2StreamID?
@@ -177,6 +177,7 @@ private final class Recorder: ChannelInboundHandler {
     }
     private func write(_ answer: Answer, _ context: ChannelHandlerContext) {
         if answer.isMissing { return context.close(promise: nil) }
+        if answer.isSilent { return }
         func write(_ text: String) { context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: text)), promise: nil) }
         if let raw = answer.raw {
             write(raw)

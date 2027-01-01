@@ -357,8 +357,11 @@ final class ConnectionHandler: ChannelInboundHandler {
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if case let TLSUserEvent.handshakeCompleted(alpn) = event, !connection.isOpen, !connection.isClosed {
             connection.open(context.channel, tls, alpn: alpn, mode: mode, responseLimit: responseLimit)
-        } else if event is NIOTSNetworkEvents.BetterPathAvailable || (event as? NIOTSNetworkEvents.ViabilityUpdate)?.isViable == false {
+        } else if event is NIOTSNetworkEvents.BetterPathAvailable {
             connection.retire()
+        } else if let event = event as? NIOTSNetworkEvents.ViabilityUpdate, !event.isViable, context.channel.isActive {
+            // the connection cannot send or receive, so its requests do not wait for their timeout
+            connection.close()
         }
         context.fireUserInboundEventTriggered(event)
     }

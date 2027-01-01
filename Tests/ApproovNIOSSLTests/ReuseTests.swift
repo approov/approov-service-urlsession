@@ -542,24 +542,195 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
 
     func testAConnectionWhosePathChanged() async throws {
         try initialize()
-        let events: [Any] = [NIOTSNetworkEvents.BetterPathAvailable(), NIOTSNetworkEvents.ViabilityUpdate(isViable: false)]
-        for (index, event) in events.enumerated() {
-            for http2 in [false, true] {
-                let server = try await Loopback.start(answer: Answer(parts: ["a", "b"], pause: 0.2), http2: http2)
-                let transport = try server.transport(mode: .negotiate)
-                let open = Task { try await transport.send(server.request()) }
-                await wait("the server has the request") { server.capture.requests.count == 1 }
-                for channel in try await transport.channelsForTesting() {
-                    try await channel.eventLoop.submit { channel.pipeline.fireUserInboundEventTriggered(event) }.get()
+        try await both({ _ in Answer(parts: ["a", "b"], pause: 0.2) }) { server, session, http2 in
+            let open = await open(session, server, request(server))
+            try await fire(NIOTSNetworkEvents.BetterPathAvailable(), on: transport(session))
+            var outcome = await send(session, request(server))
+            XCTAssertEqual(outcome, .ok("ab"))
+            outcome = await open.value
+            XCTAssertEqual(outcome, .ok("ab"))
+            XCTAssertEqual(server.capture.requests.map { $0.connection }, [0, 1], "\(http2)")
+            await wait("the old connection closes") { server.capture.closedConnections == [0] }
+        }
+    }
+
+    // MARK: a lost network
+
+    private let notViable = NIOTSNetworkEvents.ViabilityUpdate(isViable: false)
+
+    private func transport(_ session: URLSession) throws -> Transport {
+        let context = (session.delegate as? ApproovProtectedSessionDelegate)?.context
+        return try XCTUnwrap((context?.independent?.transport as? SessionTransport)?.transport.get())
+    }
+
+    // sends an event of the network to each connection whose TCP connection is open
+    private func fire(_ event: any Sendable, on transport: Transport) async throws {
+        let channels = try await transport.channelsForTesting().filter { $0.isActive }
+        XCTAssertFalse(channels.isEmpty)
+        for channel in channels {
+            try await channel.eventLoop.submit { channel.pipeline.fireUserInboundEventTriggered(event) }.get()
+        }
+    }
+
+    func testARequestWhoseNetworkIsLost() async throws {
+        try initialize()
+        let silent = Answer(isSilent: true), part = Answer(parts: ["a"], isComplete: false)
+        // the last value is how many times the server gets the request
+        let cases: [(name: String, post: String?, isUsed: Bool, answer: Answer, outcome: Outcome, count: Int)] = [
+            ("POST", "body", true, silent, .failed(.networkConnectionLost), 1),
+            ("GET", nil, true, silent, .ok(), 2),
+            ("GET with a part of a response", nil, true, part, .failed(.networkConnectionLost), 1),
+            ("first GET", nil, false, silent, .failed(.networkConnectionLost), 1),
+            ("first POST", "body", false, silent, .failed(.networkConnectionLost), 1)]
+        for item in cases {
+            try await both({ $0.head.uri == "/open" && $0.connection == 0 ? item.answer : Answer() }) { server, session, http2 in
+                let name = "\(item.name) \(http2)"
+                if item.isUsed {
+                    let outcome = await send(session, request(server))
+                    XCTAssertEqual(outcome, .ok(), name)
                 }
-                _ = try await transport.send(server.request())
-                let response = try await open.value
-                XCTAssertEqual(String(decoding: response.body, as: UTF8.self), "ab")
-                XCTAssertEqual(server.capture.requests.map { $0.connection }, [0, 1], "\(index) \(http2)")
-                await wait("the old connection closes") { server.capture.closedConnections == [0] }
-                transport.end()
-                try await server.server.close().get()
+                let open = await open(session, server, request(server, "/open", post: item.post))
+                // the part of the response arrives
+                if !item.answer.isSilent { try await Task.sleep(nanoseconds: 200_000_000) }
+                let start = Date()
+                try await fire(notViable, on: transport(session))
+                var outcome = await open.value
+                XCTAssertEqual(outcome, item.outcome, name)
+                XCTAssertLessThan(Date().timeIntervalSince(start), 2, name)
+                await wait("the connection closes") { server.capture.closedConnections == [0] }
+                outcome = await send(session, request(server, "/next"))
+                XCTAssertEqual(outcome, .ok(), name)
+                XCTAssertEqual(server.capture.requests.filter { $0.head.uri == "/open" }.map { $0.connection }, Array(0..<item.count), name)
+                XCTAssertEqual(server.capture.requests.last?.connection, 1, name)
+                XCTAssertEqual(server.capture.connections, 2, name)
             }
+        }
+    }
+
+    func testEachStreamWhoseNetworkIsLost() async throws {
+        try initialize()
+        let server = try await Loopback.start(respond: { request in
+            guard request.connection == 0, request.number > 0 else { return Answer() }
+            return request.head.uri == "/part" ? Answer(parts: ["a"], isComplete: false) : Answer(isSilent: true)
+        }, http2: true)
+        let session = self.session(server)
+        let first = await send(session, request(server))
+        XCTAssertEqual(first, .ok())
+        let cases: [(path: String, post: String?, outcome: Outcome, connections: [Int])] = [
+            ("/get1", nil, .ok(), [0, 1]), ("/post1", "1", .failed(.networkConnectionLost), [0]),
+            ("/part", nil, .failed(.networkConnectionLost), [0]),
+            ("/get2", nil, .ok(), [0, 1]), ("/post2", "2", .failed(.networkConnectionLost), [0])]
+        var tasks: [Task<Outcome, Never>] = []
+        for item in cases { tasks.append(await open(session, server, request(server, item.path, post: item.post))) }
+        // the part of the response arrives
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let start = Date()
+        try await fire(notViable, on: transport(session))
+        for (item, task) in zip(cases, tasks) {
+            let outcome = await task.value
+            XCTAssertEqual(outcome, item.outcome, item.path)
+            XCTAssertEqual(server.capture.requests.filter { $0.head.uri == item.path }.map { $0.connection }, item.connections, item.path)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        XCTAssertEqual(server.capture.connections, 2)
+        session.invalidateAndCancel()
+        try await server.server.close().get()
+    }
+
+    func testAnIdleConnectionWhoseNetworkIsLost() async throws {
+        try initialize()
+        try await both { server, session, http2 in
+            var outcome = await send(session, request(server))
+            XCTAssertEqual(outcome, .ok())
+            try await fire(notViable, on: transport(session))
+            await wait("the connection closes") { server.capture.closedConnections == [0] }
+            outcome = await send(session, request(server, post: "body"))
+            XCTAssertEqual(outcome, .ok())
+            XCTAssertEqual(server.capture.requests.map { $0.connection }, [0, 1], "\(http2)")
+        }
+    }
+
+    func testTheNetworkIsLostWhileAConnectionOpens() async throws {
+        try initialize()
+        // first the server does not answer the handshake, then the connection check takes long
+        for (stall, http2) in [(true, false), (false, false), (false, true)] {
+            let server = try await Loopback.start(stall: stall, http2: http2)
+            let checks = Once(), isChecking = XCTestExpectation(description: "the check runs")
+            let transport = try server.transport(mode: .negotiate, beforeCheck: {
+                checks.run { isChecking.fulfill() }
+                Thread.sleep(forTimeInterval: 1)
+            })
+            let sender = SessionTransport(transport: .success(transport))
+            let tasks = [nil, "body", nil].map { post in
+                let request = self.request(server, post: post)
+                return Task { _ = try await sender.send(request, limit: 60) }
+            }
+            if stall {
+                await wait("the server has the first bytes of TLS") { !server.capture.received.isEmpty }
+            } else {
+                await fulfillment(of: [isChecking], timeout: 5)
+            }
+            var waiting = 0
+            for _ in 0..<100 where waiting < 3 {
+                waiting = try await transport.pool.loop.submit { transport.pool.waiting.count }.get()
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            XCTAssertEqual(waiting, 3)
+            let start = Date()
+            try await fire(notViable, on: transport)
+            for task in tasks {
+                do {
+                    try await task.value
+                    XCTFail("a response")
+                } catch { XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost, "\(stall) \(http2)") }
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+            // the check ends after the connection closed
+            if !stall { try await Task.sleep(nanoseconds: 1_200_000_000) }
+            XCTAssertTrue(server.capture.requests.isEmpty)
+            // without TLS the server gets the handshake itself
+            if !stall { XCTAssertTrue(server.capture.received.isEmpty) }
+            XCTAssertEqual(server.capture.connections, 1)
+            transport.end()
+            try await server.server.close().get()
+        }
+    }
+
+    func testAnEventBeforeTheConnectionOpens() async throws {
+        try initialize()
+        for http2 in [false, true] {
+            let server = try await Loopback.start(http2: http2)
+            let transport = try server.transport(mode: .negotiate)
+            let fired = transport.pool.loop.makePromise(of: Bool.self)
+            let event = notViable
+            // looks in each turn of the event loop, so it finds the channel before TCP connects
+            @Sendable func look() {
+                guard let channel = transport.pool.connections.first?.channel else { return transport.pool.loop.execute(look) }
+                let isActive = channel.isActive
+                channel.pipeline.fireUserInboundEventTriggered(event)
+                fired.succeed(isActive)
+            }
+            transport.pool.loop.execute(look)
+            let first = try await transport.send(server.request()), second = try await transport.send(server.request())
+            XCTAssertEqual([first.status, second.status], [200, 200])
+            let wasActive = try await fired.futureResult.get()
+            XCTAssertFalse(wasActive)
+            XCTAssertEqual(server.capture.requests.map { $0.connection }, [0, 0], "\(http2)")
+            transport.end()
+            try await server.server.close().get()
+        }
+    }
+
+    func testAConnectionThatIsViable() async throws {
+        try initialize()
+        try await both({ _ in Answer(parts: ["a", "b"], pause: 0.2) }) { server, session, http2 in
+            let open = await open(session, server, request(server))
+            try await fire(NIOTSNetworkEvents.ViabilityUpdate(isViable: true), on: transport(session))
+            var outcome = await open.value
+            XCTAssertEqual(outcome, .ok("ab"))
+            outcome = await send(session, request(server))
+            XCTAssertEqual(outcome, .ok("ab"))
+            XCTAssertEqual(server.capture.requests.map { $0.connection }, [0, 0], "\(http2)")
         }
     }
 
