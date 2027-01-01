@@ -1,6 +1,6 @@
 # Approov Package for URLSession
 
-![Swift](https://img.shields.io/badge/Swift-5.8%2B-F05138?logo=swift&logoColor=white)
+![Swift](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)
 ![Platforms](https://img.shields.io/badge/iOS-15%2B%20%7C%20watchOS%209%2B-000000?logo=apple&logoColor=white)
 ![SwiftPM](https://img.shields.io/github/v/tag/approov/approov-service-urlsession?label=SwiftPM&logo=swift&logoColor=white)
 ![CocoaPods](https://img.shields.io/cocoapods/v/ApproovURLSession?logo=cocoapods&logoColor=white)
