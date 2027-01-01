@@ -824,6 +824,20 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    func testTheRequestDeciderDoesNotRunWithoutAConnection() async throws {
+        try initialize()
+        let counter = onProcessing { _ in .fail }
+        for mode in [HTTPMode.http1, .http2] {
+            let server = try await Loopback.start(http2: mode == .http2)
+            let session = self.session(server, mode: mode)
+            try await server.server.close().get()
+            let outcome = await send(session, request(server))
+            XCTAssertEqual(outcome, .failed(.cannotConnectToHost), "\(mode)")
+            XCTAssertEqual(counter.count, 0, "\(mode)")
+            session.invalidateAndCancel()
+        }
+    }
+
     // MARK: the networks that a request permits
 
     func testTheNetworksThatARequestPermits() async throws {

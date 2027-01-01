@@ -23,7 +23,7 @@ import NIOCore
 extension ApproovService {
     /**
      * Makes a URLSession that sends its requests with SwiftNIO and SwiftNIO SSL. The package protects each request, and
-     * checks each connection, as for a session from makeSession. The errors are the same too.
+     * checks each connection, as for a session from makeSession.
      *
      * The session has these limits:
      * - It sends http and https requests to one host and port only, and only with https. The host is a DNS name, not an
@@ -37,6 +37,11 @@ extension ApproovService {
      * - Header values must be ASCII. A request that sets a header of the connection, such as Host, fails.
      * - It does not add a Content-Type to a POST request that does not have one.
      * - A response that is not correct HTTP fails.
+     *
+     * The package processes a request when it has a connection, immediately before it sends the request. If the
+     * connection is lost or the pins change before or after that, it can process the request again, and the request
+     * decider can run more than once for one request. If no connection opens, the request fails with the error of the
+     * connection, such as cannotConnectToHost, and the request decider can be skipped.
      *
      * The timeoutInterval of a request is the time without progress, as for any URLSession.
      *
