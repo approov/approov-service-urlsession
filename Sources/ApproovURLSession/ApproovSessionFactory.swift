@@ -44,6 +44,13 @@ extension ApproovService {
             return makeDirectSession(configuration: copy, delegate: delegate, delegateQueue: delegateQueue)
         }
         let context = ApproovSessionContext(configuration: copy, delegate: delegate)
+        return makeProtectedSession(context, delegateQueue: delegateQueue)
+        #endif
+    }
+
+    #if !os(watchOS)
+    static func makeProtectedSession(_ context: ApproovSessionContext, delegateQueue: OperationQueue?) -> URLSession {
+        let copy = context.configuration
         let outer = copy.copy() as? URLSessionConfiguration ?? copy
         outer.protocolClasses = [context.linkProtocolClass()] + (copy.protocolClasses ?? [])
         // the transport uses the cache of the app
@@ -52,8 +59,8 @@ extension ApproovService {
                                  delegateQueue: delegateQueue)
         context.session = session
         return session
-        #endif
     }
+    #endif
 
     /**
      * Makes a session that sends its requests itself, as watchOS and a background session need. It checks its

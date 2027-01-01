@@ -70,6 +70,12 @@ class ApproovURLProtocol: URLProtocol {
         }
         // a WebSocket task fails if a protocol takes it; its URL can also start with "https"
         if task is URLSessionWebSocketTask {
+            #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
+            if ApproovProtocolClasses.context(of: self)?.independent != nil {
+                task.cancel()
+                return false
+            }
+            #endif
             // this call comes before the task opens a connection
             ApproovSessionDelegate.cancelIfDelegateDecides(task)
             return false
@@ -115,6 +121,14 @@ class ApproovURLProtocol: URLProtocol {
         // the token fetch can take a while, so it is not made on the thread of URLSession
         DispatchQueue.global(qos: .userInitiated).async {
             do {
+                #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
+                if let route = context.independent {
+                    guard appTask is URLSessionDataTask, !(appTask is URLSessionUploadTask) else {
+                        throw URLError(.unsupportedURL)
+                    }
+                    try route.validate(request)
+                }
+                #endif
                 var finished = try self.process(request, substitutesQuery: true)
                 if self.bodySource != nil {
                     // without a length, URLSession sends the body of the stream in chunks
@@ -206,6 +220,12 @@ class ApproovURLProtocol: URLProtocol {
             return
         }
         sentRequest = request
+        #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
+        if let route = context?.independent {
+            exchange = IndependentExchange(route: route, request: request, handler: self)
+            return
+        }
+        #endif
         exchange = context?.transport.send(request, isUpload: isUpload, priority: priority, handler: self)
     }
 

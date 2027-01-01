@@ -23,6 +23,10 @@ final class ApproovSessionContext {
     /// A copy of the configuration of the app. The transport uses it.
     let configuration: URLSessionConfiguration
     let transport: ApproovTransport
+    #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
+    /// The route of a session of the optional product, or nil for any other session. It is set before the session is made.
+    var independent: IndependentRoute?
+    #endif
     /// The session of the app. It is set immediately after it is created.
     weak var session: URLSession?
 
