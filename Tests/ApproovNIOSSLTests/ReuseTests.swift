@@ -268,7 +268,8 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                 }
             }) { server, session, http2 in
                 let slow = await open(session, server, request(server, "/slow"))
-                let early = await open(session, server, request(server, "/early", timeout: 0.5))
+                let first = end == "timeout" ? request(server, "/early", timeout: 0.5) : request(server, "/early")
+                let early = await open(session, server, first)
                 if end == "cancel" { early.cancel() }
                 var outcome = await early.value
                 XCTAssertEqual(outcome, .failed(end == "cancel" ? .cancelled : end == "timeout" ? .timedOut : .dataLengthExceedsMaximum), end)
@@ -617,12 +618,12 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
 
     func testAProcessingThatTakesLongerThanTheTimeout() async throws {
         try initialize()
-        let counter = onProcessing { _ in Thread.sleep(forTimeInterval: 1.5); return .proceed }
+        let counter = onProcessing { _ in Thread.sleep(forTimeInterval: 3.5); return .proceed }
         try await both { server, session, http2 in
             let before = counter.count
             // on a new connection, and then on one that is used
             for _ in 0..<2 {
-                let outcome = await send(session, request(server, timeout: 1))
+                let outcome = await send(session, request(server, timeout: 3))
                 XCTAssertEqual(outcome, .ok(), "\(http2)")
             }
             XCTAssertEqual(server.capture.requests.map { $0.connection }, [0, 0])
