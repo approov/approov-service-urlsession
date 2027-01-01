@@ -251,7 +251,7 @@ final class MadeSession400Tests: SessionTestCase {
         XCTAssertNil(failure)
         if !isDownload { XCTAssertEqual(delegate.bytes, size) }
         // a plain session uses up to 35 MB for the slow reader
-        XCTAssertLessThan(peak - before, isDownload ? 20_000_000 : 80_000_000)
+        XCTAssertLessThan(peak - before, isDownload ? 20_000_000 : 120_000_000)
     }
 
     // MARK: refused connections

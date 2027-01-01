@@ -831,8 +831,10 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
         for mode in [HTTPMode.http1, .http2] {
             let server = try await Loopback.start(http2: mode == .http2)
             let session = self.session(server, mode: mode)
+            // the address of the server is not available after it closes
+            let request = request(server)
             try await server.server.close().get()
-            let outcome = await send(session, request(server))
+            let outcome = await send(session, request)
             XCTAssertEqual(outcome, .failed(.cannotConnectToHost), "\(mode)")
             XCTAssertEqual(counter.count, 0, "\(mode)")
             session.invalidateAndCancel()

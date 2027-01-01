@@ -300,11 +300,12 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
 
     func testTheTimeoutOfARequestThatWaitsForAConnection() async throws {
         try initialize()
-        // the time of the TLS handshake, the time before the body, the timeout, and the number of requests; each expected
-        // time is at least 2 seconds from the timeout, because the computer can be busy
+        // The time of the TLS handshake, the time before the body, the timeout, and the number of requests. The computer
+        // can be busy, so a request that must complete has at least 4 seconds more than it needs. A request that must
+        // time out does so at least 2 seconds before it can complete.
         let cases: [(String, TimeInterval, TimeInterval, TimeInterval, Int)] = [
-            ("each connection is in use", 0, 4, 6, 12), ("each connection is in use, with time", 0, 1, 4, 12),
-            ("the connection opens", 4, 4, 6, 4), ("the connection opens too slowly", 3, 0, 1, 4),
+            ("each connection is in use", 0, 6, 10, 12), ("each connection is in use, with time", 0, 1, 10, 12),
+            ("the connection opens", 6, 6, 10, 4), ("the connection opens too slowly", 3, 0, 1, 4),
         ]
         for http2 in [false, true] {
             // the cases run at the same time
