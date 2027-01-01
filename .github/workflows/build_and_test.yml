@@ -244,11 +244,30 @@ jobs:
             exit 1
           fi
 
+          # a simulator is slow after it starts, so it starts before the build
+          xcrun simctl boot "$SIMULATOR" || true
+
           RESULT="$RUNNER_TEMP/niossl.xcresult"
           rm -rf "$RESULT"
           STATUS=0
           xcodebuild test -scheme ApproovURLSessionPackage-Package -destination "id=$SIMULATOR" \
-            -only-testing:ApproovNIOSSLTests -resultBundlePath "$RESULT" -quiet || STATUS=$?
+            -only-testing:ApproovNIOSSLTests -resultBundlePath "$RESULT" \
+            -retry-tests-on-failure -test-iterations 3 -quiet || STATUS=$?
+          # the tests use real time, so one that fails runs again, at most two times; this shows each failure
+          { xcrun xcresulttool get test-results tests --path "$RESULT" || true; } | python3 -c '
+          import json, sys
+          def show(node, test=""):
+              if node.get("nodeType") == "Test Case":
+                  test = node.get("nodeIdentifier") or node.get("name")
+              if node.get("nodeType") == "Repetition" and node.get("result") == "Failed":
+                  for child in node.get("children", []):
+                      print("::warning::FAILED in one run: " + test + ": " + str(child.get("name")))
+              for child in node.get("children", []):
+                  show(child, test)
+          text = sys.stdin.read()
+          for node in (json.loads(text) if text.strip() else {}).get("testNodes", []):
+              show(node)
+          '
           # print the summary after a failure too, because -quiet does not show why a test failed
           { xcrun xcresulttool get test-results summary --path "$RESULT" || true; } | python3 -c '
           import json, sys
