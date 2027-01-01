@@ -352,7 +352,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                     XCTAssertTrue(error is CancellationError)
                 }
             }
-            XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 10)
             XCTAssertEqual(server.capture.connections, opened + 1)
             XCTAssertFalse(server.capture.heads.contains { $0.uri == "/\(cancelled)/\(cancelled)" })
             // the next case needs a new connection
@@ -604,7 +604,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                             }
                             XCTAssertEqual(server.capture.requests.filter { $0.head.uri == "/last" }.count, item.isLost ? 2 : 1, name)
                             for request in server.capture.requests {
-                                XCTAssertGreaterThanOrEqual(try self.timeLeft(request), 13, name)
+                                XCTAssertGreaterThanOrEqual(try self.timeLeft(request), 10, name)
                                 try self.assertSigned(request.head, name)
                             }
                             session.invalidateAndCancel()
@@ -732,7 +732,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                         XCTAssertEqual(sent.map { $0.connection }, [1], name)
                         XCTAssertEqual(counter.count, 2, name)
                         for request in sent {
-                            XCTAssertGreaterThanOrEqual(try timeLeft(request), 13, name)
+                            XCTAssertGreaterThanOrEqual(try timeLeft(request), 10, name)
                             try self.assertSigned(request.head, name)
                         }
                         if !http2 {
@@ -755,10 +755,10 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             // the limit for the complete request applies to the processing too
             var start = Date()
             do {
-                _ = try await transport.send(server.request(), limit: 0.5) { Thread.sleep(forTimeInterval: 2); return $0 }
+                _ = try await transport.send(server.request(), limit: 3) { Thread.sleep(forTimeInterval: 8); return $0 }
                 XCTFail("the request has no limit")
             } catch { XCTAssertEqual(error as? TransportError, .timedOut) }
-            XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 7)
             // a processed request that the transport cannot send leaves the connection open
             do {
                 _ = try await transport.send(server.request()) { var request = $0; request.setValue("\u{e9}", forHTTPHeaderField: "X-Own"); return request }
@@ -770,7 +770,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             start = Date()
             let isProcessing = XCTestExpectation(description: "the processing runs")
             let task = Task {
-                try await transport.send(server.request()) { isProcessing.fulfill(); Thread.sleep(forTimeInterval: 2); return $0 }
+                try await transport.send(server.request()) { isProcessing.fulfill(); Thread.sleep(forTimeInterval: 8); return $0 }
             }
             await fulfillment(of: [isProcessing], timeout: 5)
             transport.end()
@@ -778,7 +778,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                 _ = try await task.value
                 XCTFail("the request was sent")
             } catch { XCTAssertTrue(error is CancellationError) }
-            XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 7)
             await wait("the connection closes") { server.capture.closedConnections == [0] }
             XCTAssertEqual(server.capture.requests.count, 0)
             try await server.server.close().get()

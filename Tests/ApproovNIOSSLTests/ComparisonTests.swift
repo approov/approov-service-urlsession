@@ -286,13 +286,14 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
 
     func testTheTimeoutIsTheTimeWithoutProgress() async throws {
         try initialize()
-        let steady = Answer(parts: ["a", "b", "c", "d", "e"], pause: 0.5)
+        // the five pauses together are longer than the timeout
+        let steady = Answer(parts: ["a", "b", "c", "d", "e"], pause: 1.2)
         let stopped = Answer(parts: ["a"], isComplete: false)
         for http2 in [false, true] {
-            for (session, result) in try await results(answer: steady, http2: http2, change: { $0.timeoutInterval = 1.2 }) {
+            for (session, result) in try await results(answer: steady, http2: http2, change: { $0.timeoutInterval = 4.5 }) {
                 XCTAssertEqual(result.body, "abcde", "\(session) \(http2) \(String(describing: result.code))")
             }
-            for (session, result) in try await results(answer: stopped, http2: http2, change: { $0.timeoutInterval = 1.2 }) {
+            for (session, result) in try await results(answer: stopped, http2: http2, change: { $0.timeoutInterval = 4.5 }) {
                 XCTAssertEqual(result.code, .timedOut, "\(session) \(http2)")
             }
         }
@@ -307,24 +308,22 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
             ("each connection is in use", 0, 6, 10, 12), ("each connection is in use, with time", 0, 1, 10, 12),
             ("the connection opens", 6, 6, 10, 4), ("the connection opens too slowly", 3, 0, 1, 4),
         ]
-        for http2 in [false, true] {
-            // the cases run at the same time
+        for (http2, post) in [(false, false), (false, true), (true, false), (true, true)] {
+            // the four cases run at the same time, and not more, because the computer can be slow
             try await withThrowingTaskGroup(of: Void.self) { group in
                 for (name, handshake, pause, timeout, count) in cases {
-                    for post in [false, true] {
-                        group.addTask {
-                            var all: [[String]] = []
-                            for isNIO in [false, true] {
-                                let server = try await Loopback.start(answer: Answer(pause: pause), http2: http2, handshakeDelay: handshake)
-                                let session = isNIO ? self.session(server) : ApproovService.makeSession(configuration: .ephemeral)
-                                var request = server.request(post: post)
-                                request.timeoutInterval = timeout
-                                all.append(await self.codes(session, request, count))
-                                session.invalidateAndCancel()
-                                try await server.server.close().get()
-                            }
-                            XCTAssertEqual(all[1], all[0], "\(name), http2 \(http2), post \(post)")
+                    group.addTask {
+                        var all: [[String]] = []
+                        for isNIO in [false, true] {
+                            let server = try await Loopback.start(answer: Answer(pause: pause), http2: http2, handshakeDelay: handshake)
+                            let session = isNIO ? self.session(server) : ApproovService.makeSession(configuration: .ephemeral)
+                            var request = server.request(post: post)
+                            request.timeoutInterval = timeout
+                            all.append(await self.codes(session, request, count))
+                            session.invalidateAndCancel()
+                            try await server.server.close().get()
                         }
+                        XCTAssertEqual(all[1], all[0], "\(name), http2 \(http2), post \(post)")
                     }
                 }
                 try await group.waitForAll()
