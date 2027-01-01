@@ -170,16 +170,18 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
 
     func testTheMethodOfAMessage() throws {
         let client = try Transport(host: "localhost", check: IndependentCheck(accepts: { _ in true }, generation: { 0 }))
-        func message(_ method: String, _ body: String?) throws -> Message {
+        func request(_ method: String, _ body: String?) -> URLRequest {
             var request = URLRequest(url: URL(string: "https://localhost/")!)
             request.httpMethod = method
             request.httpBody = body.map { Data($0.utf8) }
-            return try client.makeMessage(request)
+            return request
         }
+        func message(_ method: String, _ body: String?) throws -> Message { return try client.makeMessage(request(method, body)) }
         for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "patch", "X-OWN"] {
             for body in [nil, "", "body"] {
                 let head = try message(method, body).head
-                XCTAssertEqual(head.method.rawValue, method)
+                // URLRequest can change the case of a method
+                XCTAssertEqual(head.method.rawValue, request(method, body).httpMethod)
                 XCTAssertEqual(head.headers["content-length"], [String(body?.utf8.count ?? 0)], method)
             }
         }

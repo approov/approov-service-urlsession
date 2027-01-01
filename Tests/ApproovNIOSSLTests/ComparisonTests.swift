@@ -290,12 +290,15 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
                         $0.httpMethod = method
                         $0.httpBody = body.map { Data($0.utf8) }
                     })
+                    // URLRequest can change the case of a method
+                    var written = URLRequest(url: try XCTUnwrap(URL(string: "https://localhost/")))
+                    written.httpMethod = method
                     var lengths: [[String]] = []
                     for (session, result) in both {
                         XCTAssertEqual(result.status, 200, "\(name) \(session) \(String(describing: result.code))")
                         XCTAssertEqual(result.body, method == "HEAD" ? "" : "ok", "\(name) \(session)")
                         let request = try XCTUnwrap(result.request, "\(name) \(session)")
-                        XCTAssertEqual(request.head.method.rawValue, method, "\(name) \(session)")
+                        XCTAssertEqual(request.head.method.rawValue, written.httpMethod, "\(name) \(session)")
                         XCTAssertEqual(request.body, body ?? "", "\(name) \(session)")
                         try assertSigned(request.head, "\(name) \(session)")
                         lengths.append(request.head.headers["content-length"])
