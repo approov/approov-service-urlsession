@@ -50,6 +50,8 @@ final class Connection: @unchecked Sendable {
     private var multiplexer: NIOHTTP2Handler.StreamMultiplexer?
     private var reader: ResponseReader?
     private var readers: [ResponseReader] = []
+    // the requests that have a place here while they are processed
+    private var reserved: [RequestOperation] = []
     // the requests that the server permits at the same time; with HTTP/2, one until its settings arrive
     private var limit = 1
     private var hasSettings = false
@@ -75,7 +77,7 @@ final class Connection: @unchecked Sendable {
 
     var isOpen: Bool { state == .open }
     var isClosed: Bool { state == .closed }
-    var canSend: Bool { isOpen && !isRetired && !isSettling && readers.count < limit && channel?.isActive == true }
+    var canSend: Bool { isOpen && !isRetired && !isSettling && readers.count + reserved.count < limit && channel?.isActive == true }
     /// Tells if the connection was idle for too long. A timer does not show this after the device sleeps.
     var isExpired: Bool {
         guard let idleSince, let pool else { return false }
@@ -135,7 +137,20 @@ final class Connection: @unchecked Sendable {
 
     // MARK: requests
 
-    func send(_ operation: RequestOperation) {
+    /// Keeps a place for a request until it is sent or released. The idle time continues, because the server sees no request.
+    func reserve(_ operation: RequestOperation) {
+        reserved.append(operation)
+        operation.connection = self
+        operation.isOnUsedConnection = isUsed
+    }
+
+    func release(_ operation: RequestOperation) {
+        reserved.removeAll { $0 === operation }
+        operation.connection = nil
+    }
+
+    func send(_ operation: RequestOperation, _ message: Message) {
+        operation.message = message
         idleSince = nil
         idleTimer?.cancel()
         operation.connection = self
@@ -168,6 +183,13 @@ final class Connection: @unchecked Sendable {
 
     /// Ends the work for a request that is cancelled or has failed.
     func abandon(_ operation: RequestOperation) {
+        if reserved.contains(where: { $0 === operation }) {
+            // the server got nothing, so the connection stays
+            release(operation)
+            rest()
+            pool?.serve()
+            return
+        }
         guard let reader = readers.first(where: { $0.operation === operation }) else { return }
         end(reader)
         if isHTTP1 {
@@ -191,8 +213,9 @@ final class Connection: @unchecked Sendable {
     // a request got its complete response
     fileprivate func completed(_ reader: ResponseReader, _ operation: RequestOperation, _ head: HTTPResponseHead, _ body: Data) {
         end(reader)
-        operation.finish(.success(TransportResponse(status: Int(head.status.code), headers: head.headers.map { ($0.name, $0.value) },
-                                                    body: body, tlsVersion: tlsVersion, httpVersion: isHTTP1 ? "http/1.1" : "h2")))
+        operation.finish(.success(TransportResponse(url: operation.message?.url, status: Int(head.status.code),
+                                                    headers: head.headers.map { ($0.name, $0.value) }, body: body,
+                                                    tlsVersion: tlsVersion, httpVersion: isHTTP1 ? "http/1.1" : "h2")))
         if isHTTP1 {
             idleTimeout = min(pool?.idleTimeout ?? 0, Self.keepAliveTime(head.headers) ?? .infinity)
             guard Self.canKeep(head), idleTimeout > 0 else { return close() }
@@ -293,7 +316,8 @@ final class Connection: @unchecked Sendable {
 
     /// Starts the idle time of a connection without requests, or closes it if it is retired.
     func rest() {
-        guard isOpen, readers.isEmpty, !isSettling, idleSince == nil, let pool else { return }
+        // a new connection has no idle time before its first request
+        guard isOpen, readers.isEmpty, isUsed || reserved.isEmpty, !isSettling, idleSince == nil, let pool else { return }
         // the pins can have changed since the connection opened
         if isRetired || generation != pool.check.generation() { return close() }
         idleSince = pool.clock()
@@ -332,6 +356,8 @@ final class Connection: @unchecked Sendable {
         let open = readers
         let operations = open.compactMap { $0.operation }
         open.forEach(end)
+        // these requests look for another connection after their processing
+        reserved.forEach(release)
         reader = nil
         for operation in operations { pool?.lost(operation, error, isUnprocessed: false) }
         pool?.closed(self)
@@ -422,9 +448,8 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
     }
 
     func write(to channel: Channel) {
-        guard let operation else { return }
+        guard let operation, let message = operation.message else { return }
         if !connection.isHTTP1 { stream = channel }
-        let message = operation.message
         channel.write(HTTPClientRequestPart.head(message.head), promise: nil)
         // in parts, so that a slow upload shows progress
         var body = ByteBuffer(bytes: message.body)

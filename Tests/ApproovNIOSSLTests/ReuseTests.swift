@@ -124,17 +124,17 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             let server = try await Loopback.start(http2: mode == .negotiate)
             let once = Once()
             let transport = try server.transport(mode: mode, beforeCheck: {
-                // the connection is checked against these pins, but it counts as one from before the change
+                // the connection is checked against these pins, but it counts as one from before the change, so it gets no request
                 once.run { self.changePins([Fixture.pin, Fixture.rootPin]) }
             })
             for _ in 0..<3 { _ = try await transport.send(server.request()) }
-            XCTAssertEqual(server.capture.requests.map { $0.connection }, [0, 1, 1])
+            XCTAssertEqual(server.capture.requests.map { $0.connection }, [1, 1, 1])
             transport.end()
             try await server.server.close().get()
         }
     }
 
-    func testAWaitingRequestDoesNotUseAConnectionWithOldPins() async throws {
+    func testNoRequestUsesAConnectionWithOldPins() async throws {
         try initialize()
         let server = try await Loopback.start(respond: echo, http2: true)
         let once = Once()
@@ -148,7 +148,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
         await fulfillment(of: [server.capture.accepted], timeout: 5)
         let second = Task { try await transport.send(server.request(path: "/second")) }
         _ = try await (first.value, second.value)
-        XCTAssertEqual(server.capture.requests.first { $0.head.uri == "/first" }?.connection, 0)
+        XCTAssertEqual(server.capture.requests.first { $0.head.uri == "/first" }?.connection, 1)
         XCTAssertEqual(server.capture.requests.first { $0.head.uri == "/second" }?.connection, 1)
         transport.end()
         try await server.server.close().get()
@@ -396,9 +396,9 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                 if post == nil {
                     XCTAssertEqual(outcome, .ok(), "\(http2)")
                     XCTAssertEqual(sent.map { $0.connection }, [0, 1])
-                    // it is the same request, which was not processed again
-                    XCTAssertEqual(Set(sent.map { $0.head.headers["approov-token"] }).count, 1)
-                    XCTAssertEqual(Set(sent.map { $0.head.headers["signature"] }).count, 1)
+                    // each attempt has its own token and signatures
+                    XCTAssertEqual(Set(sent.map { $0.head.headers["approov-token"] }).count, 2)
+                    XCTAssertEqual(Set(sent.map { $0.head.headers["signature"] }).count, 2)
                 } else {
                     XCTAssertEqual(outcome, .failed(.networkConnectionLost), "\(http2)")
                     XCTAssertEqual(sent.map { $0.connection }, [0])
@@ -559,6 +559,271 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
 
     private let notViable = NIOTSNetworkEvents.ViabilityUpdate(isViable: false)
 
+    // MARK: the processing
+
+    // calls an action for each processing of a request, with the number of the processing
+    private func onProcessing(_ action: @escaping @Sendable (Int) -> ApproovDecision) -> Counter {
+        let counter = Counter()
+        ApproovService.setRequestDecider { _ in action(counter.add()) }
+        return counter
+    }
+
+    func testTheSignaturesAreNewWhenARequestIsSent() async throws {
+        try initialize()
+        let wait: TimeInterval = 18
+        // the time of the TLS handshake, the requests that are open before, the limit of streams, and if the connection is lost
+        let cases: [(name: String, handshake: TimeInterval, open: Int, streams: Int, isLost: Bool, http2: [Bool], posts: [String?])] = [
+            ("opens", wait, 0, 100, false, [false, true], [nil, "body"]),
+            ("six connections", 0, 6, 100, false, [false], [nil, "body"]),
+            ("one stream", 0, 1, 1, false, [true], [nil, "body"]),
+            ("lost", 0, 0, 100, true, [false, true], [nil])]
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for item in cases {
+                for http2 in item.http2 {
+                    for post in item.posts {
+                        group.addTask {
+                            let name = "\(item.name) \(http2) \(post ?? "GET")"
+                            let server = try await Loopback.start(respond: { request in
+                                switch request.head.uri {
+                                case "/open": return Answer(pause: wait)
+                                case "/last" where item.isLost && request.connection == 0: return Answer(pause: wait, isMissing: true)
+                                default: return Answer()
+                                }
+                            }, http2: http2, streamLimit: item.streams, handshakeDelay: item.handshake)
+                            let session = self.session(server)
+                            if item.isLost { _ = await self.send(session, self.request(server)) }
+                            var tasks: [Task<Outcome, Never>] = []
+                            for _ in 0..<item.open { tasks.append(await self.open(session, server, self.request(server, "/open", timeout: 60))) }
+                            let outcome = await self.send(session, self.request(server, "/last", post: post, timeout: 60))
+                            XCTAssertEqual(outcome, .ok(), name)
+                            for task in tasks {
+                                let outcome = await task.value
+                                XCTAssertEqual(outcome, .ok(), name)
+                            }
+                            XCTAssertEqual(server.capture.requests.filter { $0.head.uri == "/last" }.count, item.isLost ? 2 : 1, name)
+                            for request in server.capture.requests {
+                                XCTAssertGreaterThanOrEqual(try self.timeLeft(request), 13, name)
+                                try self.assertSigned(request.head, name)
+                            }
+                            session.invalidateAndCancel()
+                            try await server.server.close().get()
+                        }
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    func testAProcessingThatTakesLongerThanTheTimeout() async throws {
+        try initialize()
+        let counter = onProcessing { _ in Thread.sleep(forTimeInterval: 1.5); return .proceed }
+        try await both { server, session, http2 in
+            let before = counter.count
+            // on a new connection, and then on one that is used
+            for _ in 0..<2 {
+                let outcome = await send(session, request(server, timeout: 1))
+                XCTAssertEqual(outcome, .ok(), "\(http2)")
+            }
+            XCTAssertEqual(server.capture.requests.map { $0.connection }, [0, 0])
+            XCTAssertEqual(counter.count - before, 2)
+        }
+    }
+
+    func testAProcessingThatFails() async throws {
+        try initialize()
+        for isUsed in [false, true] {
+            try await both { server, session, http2 in
+                if isUsed { _ = await send(session, request(server)) }
+                let counter = self.onProcessing { _ in .fail }
+                let outcome = await send(session, request(server, "/failed", post: "body"))
+                XCTAssertEqual(outcome, .failed(.unknown), "\(http2)")
+                XCTAssertEqual(counter.count, 1)
+                ApproovService.setRequestDecider(nil)
+                _ = await send(session, request(server, "/next"))
+                XCTAssertFalse(server.capture.heads.contains { $0.uri == "/failed" })
+                XCTAssertEqual(server.capture.connections, 1, "the connection stays available \(http2)")
+            }
+        }
+    }
+
+    func testACancelDuringTheProcessing() async throws {
+        try initialize()
+        for isUsed in [false, true] {
+            try await both { server, session, http2 in
+                if isUsed { _ = await send(session, request(server)) }
+                let isProcessing = XCTestExpectation(description: "the processing runs")
+                let counter = self.onProcessing { number in
+                    if number == 1 {
+                        isProcessing.fulfill()
+                        Thread.sleep(forTimeInterval: 1)
+                    }
+                    return .proceed
+                }
+                let task = Task { await self.send(session, self.request(server, "/cancelled")) }
+                await self.fulfillment(of: [isProcessing], timeout: 5)
+                task.cancel()
+                var outcome = await task.value
+                XCTAssertEqual(outcome, .failed(.cancelled))
+                outcome = await send(session, request(server, "/next"))
+                XCTAssertEqual(outcome, .ok())
+                try await Task.sleep(nanoseconds: 1_100_000_000)
+                XCTAssertEqual(counter.count, 2)
+                XCTAssertFalse(server.capture.heads.contains { $0.uri == "/cancelled" })
+                XCTAssertEqual(server.capture.connections, 1, "\(http2)")
+                ApproovService.setRequestDecider(nil)
+            }
+        }
+    }
+
+    func testARequestKeepsItsPlaceDuringTheProcessing() async throws {
+        try initialize()
+        for http2 in [false, true] {
+            let server = try await Loopback.start(http2: http2, streamLimit: 1)
+            let session = self.session(server)
+            _ = await send(session, request(server))
+            let isProcessing = XCTestExpectation(description: "the processing runs")
+            let counter = onProcessing { number in
+                if number == 1 {
+                    isProcessing.fulfill()
+                    Thread.sleep(forTimeInterval: 1)
+                }
+                return .proceed
+            }
+            let first = Task { await self.send(session, self.request(server, "/first")) }
+            await fulfillment(of: [isProcessing], timeout: 5)
+            let second = await send(session, request(server, "/second"))
+            let outcome = await first.value
+            XCTAssertEqual([outcome, second], [.ok(), .ok()])
+            // the second request waits for the stream, or has a connection of its own
+            XCTAssertEqual(server.capture.requests.map { $0.head.uri }, http2 ? ["/", "/first", "/second"] : ["/", "/second", "/first"])
+            XCTAssertEqual(server.capture.requests.map { $0.connection }, http2 ? [0, 0, 0] : [0, 1, 0])
+            XCTAssertEqual(counter.count, 2)
+            ApproovService.setRequestDecider(nil)
+            session.invalidateAndCancel()
+            try await server.server.close().get()
+        }
+    }
+
+    func testAChangeDuringTheProcessing() async throws {
+        try initialize()
+        for changesPins in [true, false] {
+            for isUsed in [false, true] {
+                for post in [nil, "body"] {
+                    try await both { server, session, http2 in
+                        let name = "\(http2) pins \(changesPins) used \(isUsed) \(post ?? "GET")"
+                        self.changePins([Fixture.pin])
+                        if isUsed { _ = await send(session, request(server)) }
+                        let counter = self.onProcessing { number in
+                            guard number == 1 else { return .proceed }
+                            if changesPins {
+                                self.changePins([Fixture.pin, Fixture.rootPin])
+                            } else {
+                                server.capture.channel(0).close(promise: nil)
+                                Thread.sleep(forTimeInterval: 0.3)
+                            }
+                            return .proceed
+                        }
+                        let outcome = await send(session, request(server, "/changed", post: post))
+                        XCTAssertEqual(outcome, .ok(), name)
+                        let sent = server.capture.requests.filter { $0.head.uri == "/changed" }
+                        XCTAssertEqual(sent.map { $0.connection }, [1], name)
+                        XCTAssertEqual(counter.count, 2, name)
+                        for request in sent {
+                            XCTAssertGreaterThanOrEqual(try timeLeft(request), 13, name)
+                            try self.assertSigned(request.head, name)
+                        }
+                        if !http2 {
+                            let text = String(decoding: server.capture.received, as: UTF8.self)
+                            XCTAssertEqual(text.components(separatedBy: " HTTP/1.1\r\n").count - 1, isUsed ? 2 : 1, name)
+                        }
+                        ApproovService.setRequestDecider(nil)
+                        await wait("the old connection closes") { server.capture.closedConnections.contains(0) }
+                    }
+                }
+            }
+        }
+    }
+
+    func testTheLimitsOfTheProcessing() async throws {
+        try initialize()
+        for mode in [HTTPMode.http1, .http2] {
+            let server = try await Loopback.start(http2: mode == .http2)
+            let transport = try server.transport(mode: mode)
+            // the limit for the complete request applies to the processing too
+            var start = Date()
+            do {
+                _ = try await transport.send(server.request(), limit: 0.5) { Thread.sleep(forTimeInterval: 2); return $0 }
+                XCTFail("the request has no limit")
+            } catch { XCTAssertEqual(error as? TransportError, .timedOut) }
+            XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+            // a processed request that the transport cannot send leaves the connection open
+            do {
+                _ = try await transport.send(server.request()) { var request = $0; request.setValue("\u{e9}", forHTTPHeaderField: "X-Own"); return request }
+                XCTFail("the request was sent")
+            } catch { XCTAssertEqual(error as? TransportError, .unsupportedRequest) }
+            XCTAssertEqual(server.capture.connections, 1)
+            XCTAssertEqual(server.capture.closedConnections, [])
+            // the end of the session does not wait for the processing
+            start = Date()
+            let isProcessing = XCTestExpectation(description: "the processing runs")
+            let task = Task {
+                try await transport.send(server.request()) { isProcessing.fulfill(); Thread.sleep(forTimeInterval: 2); return $0 }
+            }
+            await fulfillment(of: [isProcessing], timeout: 5)
+            transport.end()
+            do {
+                _ = try await task.value
+                XCTFail("the request was sent")
+            } catch { XCTAssertTrue(error is CancellationError) }
+            XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+            await wait("the connection closes") { server.capture.closedConnections == [0] }
+            XCTAssertEqual(server.capture.requests.count, 0)
+            try await server.server.close().get()
+        }
+    }
+
+    // a server can close each connection before it gets a request
+    func testEachConnectionClosesDuringTheProcessing() async throws {
+        try initialize()
+        try await both { server, session, http2 in
+            let counter = self.onProcessing { _ in
+                server.capture.channel(server.capture.connections - 1).close(promise: nil)
+                Thread.sleep(forTimeInterval: 0.2)
+                return .proceed
+            }
+            let outcome = await send(session, request(server))
+            XCTAssertEqual(outcome, .failed(.networkConnectionLost), "\(http2)")
+            XCTAssertEqual(counter.count, 3)
+            XCTAssertEqual(server.capture.connections, 3)
+            XCTAssertEqual(server.capture.requests.count, 0)
+            ApproovService.setRequestDecider(nil)
+        }
+    }
+
+    // the SDK gives new pins only with a token fetch
+    func testARefusedConnectionGetsNewPins() async throws {
+        try initialize()
+        try await both { server, session, http2 in
+            self.changePins([wrongPin])
+            self.pins([Fixture.pin])
+            let outcomes = await send(session, (0..<3).map { request(server, "/\($0)", post: "body") })
+            XCTAssertEqual(outcomes, Array(repeating: .ok(), count: 3), "\(http2)")
+            XCTAssertFalse(server.capture.requests.contains { $0.connection == 0 })
+        }
+        // the new pins can be wrong too
+        changePins([wrongPin])
+        try await both { server, session, http2 in
+            let counter = self.onProcessing { _ in .proceed }
+            let outcome = await send(session, request(server))
+            XCTAssertEqual(outcome, .failed(.serverCertificateUntrusted), "\(http2)")
+            XCTAssertEqual(counter.count, 1)
+            XCTAssertEqual(server.capture.requests.count, 0)
+            XCTAssertEqual(server.capture.connections, 1)
+            ApproovService.setRequestDecider(nil)
+        }
+    }
+
     // MARK: the networks that a request permits
 
     func testTheNetworksThatARequestPermits() async throws {
@@ -706,7 +971,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             let sender = SessionTransport(transport: .success(transport))
             let tasks = [nil, "body", nil].map { post in
                 let request = self.request(server, post: post)
-                return Task { _ = try await sender.send(request, limit: 60) }
+                return Task { _ = try await sender.send(request, limit: 60, process: { $0 }) }
             }
             if stall {
                 await wait("the server has the first bytes of TLS") { !server.capture.received.isEmpty }
@@ -815,6 +1080,13 @@ private final class Once: @unchecked Sendable {
         let isFirst = lock.withLock { () -> Bool in defer { isDone = true }; return !isDone }
         if isFirst { action() }
     }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var number = 0
+    var count: Int { lock.withLock { number } }
+    func add() -> Int { return lock.withLock { number += 1; return number } }
 }
 
 private final class Clock: @unchecked Sendable {

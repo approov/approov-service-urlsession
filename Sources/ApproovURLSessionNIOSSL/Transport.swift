@@ -28,6 +28,11 @@ enum TransportError: Error, Equatable {
     case unsupportedTLS, connectionLost, badResponse, responseTooLarge, timedOut
 }
 
+/// The error of the processing of a request, which the app gets.
+struct ProcessingError: Error {
+    let cause: Error
+}
+
 /// The HTTP versions that a session from makeNIOSSLSession offers to the server.
 public enum HTTPMode: Sendable {
     case http1, http2, negotiate
@@ -41,6 +46,7 @@ public enum HTTPMode: Sendable {
 }
 
 struct TransportResponse: Sendable {
+    let url: URL?
     let status: Int
     let headers: [(String, String)]
     let body: Data
@@ -139,13 +145,19 @@ final class Transport: Sendable {
         return .milliseconds(Int64((time > 0 ? min(time, longest) : longest) * 1000))
     }
 
-    /// Sends a finished request, and gets the complete response. The timeout of the request is the time without
-    /// progress, and the limit is the time for the complete request.
-    func send(_ request: URLRequest, limit: TimeInterval = 604_800) async throws -> TransportResponse {
+    /// Sends a request, and gets the complete response. The closure processes the request of the app on another thread when
+    /// the request has its place on a connection. The timeout of the request is the time without progress, and the limit is
+    /// the time for the complete request.
+    func send(_ request: URLRequest, limit: TimeInterval = 604_800, process: @escaping IndependentProcessing = { $0 }) async throws -> TransportResponse {
         try Task.checkCancellation()
-        let message = try makeMessage(request)
+        // the limits of the session, before the request waits
+        let written = try makeMessage(request)
         let pool = pools[NetworkLimits(request).rawValue]
-        let operation = RequestOperation(message, loop: loop, timeout: Transport.amount(request.timeoutInterval))
+        let operation = RequestOperation(method: written.head.method, loop: loop, timeout: Transport.amount(request.timeoutInterval)) {
+            let processed: URLRequest
+            do { processed = try process(request) } catch { throw ProcessingError(cause: error) }
+            return try self.makeMessage(processed)
+        }
         return try await withTaskCancellationHandler {
             loop.execute {
                 guard !operation.finished else { return }
@@ -213,29 +225,35 @@ final class Transport: Sendable {
         if method == "POST" { headers.add(name: "Content-Length", value: String(body.count)) }
         let head = HTTPRequestHead(version: .http1_1, method: method == "GET" ? .GET : .POST,
                                    uri: target, headers: headers)
-        return Message(head: head, body: body)
+        return Message(url: url, head: head, body: body)
     }
 }
 
 struct Message: Sendable {
+    let url: URL
     let head: HTTPRequestHead
     let body: Data
 }
 
 /// One request, from the call of the app to its result. Everything here runs on the event loop.
 final class RequestOperation: @unchecked Sendable {
-    let message: Message
+    let method: HTTPMethod
+    /// Makes the message from the request of the app. It can block.
+    let process: @Sendable () throws -> Message
+    /// The message that is sent, or nil before the processing.
+    var message: Message?
     let result: EventLoopPromise<TransportResponse>
     /// The longest time without progress. The wait for a connection is not progress, as for any URLSession.
     let timeout: TimeAmount
     private var progressTimer: Scheduled<Void>?
+    private var deadline = NIODeadline.now()
     private var limitTimer: Scheduled<Void>?
     private(set) var finished = false
 
     weak var pool: ConnectionPool?
     /// The connection that opens for this request.
     var opening: Connection?
-    /// The connection that the request is sent on.
+    /// The connection that the request is sent on, or has a place on.
     var connection: Connection?
     /// The connection had another request before.
     var isOnUsedConnection = false
@@ -247,8 +265,14 @@ final class RequestOperation: @unchecked Sendable {
     /// The number of the first connection that the request can use.
     var oldestConnection = 0
 
-    init(_ message: Message, loop: EventLoop, timeout: TimeAmount) {
-        self.message = message
+    /// How many new connections the request lost during its processing.
+    var lostPlaces = 0
+    /// The processing is complete at least once, so the package has the pins of a token fetch.
+    var isProcessed = false
+
+    init(method: HTTPMethod, loop: EventLoop, timeout: TimeAmount, process: @escaping @Sendable () throws -> Message) {
+        self.method = method
+        self.process = process
         result = loop.makePromise(of: TransportResponse.self)
         self.timeout = timeout
     }
@@ -263,9 +287,29 @@ final class RequestOperation: @unchecked Sendable {
     }
 
     /// Starts the time without progress again.
-    func progress() {
+    func progress() { startTimer(timeout) }
+
+    private func startTimer(_ time: TimeAmount) {
         progressTimer?.cancel()
-        progressTimer = finished ? nil : timer(timeout)
+        deadline = .now() + time
+        progressTimer = finished ? nil : timer(time)
+    }
+
+    /// Runs the processing on another thread, whose time is not time without progress. Then calls back on the event loop,
+    /// if the request has not finished.
+    func run(_ completion: @escaping (Result<Message, Error>) -> Void) {
+        progressTimer?.cancel()
+        let left = deadline - .now()
+        let completion = NIOLoopBound(completion, eventLoop: result.futureResult.eventLoop)
+        // the processing can block, so it does not run on the event loop
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let message = Result { try process() }
+            result.futureResult.eventLoop.execute {
+                guard !self.finished else { return }
+                self.startTimer(left)
+                completion.value(message)
+            }
+        }
     }
 
     func finish(_ outcome: Result<TransportResponse, Error>) {

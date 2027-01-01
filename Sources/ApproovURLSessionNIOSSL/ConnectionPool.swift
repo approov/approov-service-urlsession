@@ -24,6 +24,8 @@ import NIOHTTP1
 final class ConnectionPool: @unchecked Sendable {
     /// The most connections with HTTP/1.1 at one time.
     static let limit = 6
+    /// The most new connections that a request can lose while it is processed.
+    static let lostPlaceLimit = 3
 
     let loop: EventLoop
     let check: IndependentCheck
@@ -33,6 +35,8 @@ final class ConnectionPool: @unchecked Sendable {
     private(set) var connections: [Connection] = []
     // the next request is the first one
     private(set) var waiting: [RequestOperation] = []
+    // these have a place on a connection, or look for new pins
+    private var processing: [RequestOperation] = []
     private var lastID = 0
     // nil while the version of the server is not known
     private var isHTTP1: Bool?
@@ -61,9 +65,50 @@ final class ConnectionPool: @unchecked Sendable {
         serve()
     }
 
+    // Processes a request, and then sends it at once if it still has its place. Another connection needs new signatures,
+    // and the processing can change the pins.
+    private func process(_ operation: RequestOperation, on connection: Connection) {
+        connection.reserve(operation)
+        run(operation) { message in
+            connection.release(operation)
+            self.retireOldConnections()
+            if connection.canSend { return connection.send(operation, message) }
+            if connection.isRetired, !operation.isOnUsedConnection {
+                operation.lostPlaces += 1
+                guard operation.lostPlaces < Self.lostPlaceLimit else { return operation.finish(.failure(TransportError.connectionLost)) }
+            }
+            self.waiting.insert(operation, at: 0)
+            connection.rest()
+        }
+    }
+
+    // The connection check refused the connection for a request. The SDK gives new pins only with a token fetch, which is
+    // part of the processing, so a request that was not processed gets new pins first.
+    private func refused(_ operation: RequestOperation, by connection: Connection) {
+        guard operation.isProcessed else { return run(operation) { _ in self.refused(operation, by: connection) } }
+        waiting.removeAll { $0 === operation }
+        if connection.generation == check.generation() { return operation.finish(.failure(TransportError.refused)) }
+        waiting.append(operation)
+    }
+
+    private func run(_ operation: RequestOperation, _ completion: @escaping (Message) -> Void) {
+        waiting.removeAll { $0 === operation }
+        processing.append(operation)
+        operation.run { result in
+            self.processing.removeAll { $0 === operation }
+            operation.isProcessed = true
+            switch result {
+            case .success(let message): completion(message)
+            case .failure(let error): operation.finish(.failure(error))
+            }
+            self.serve()
+        }
+    }
+
     /// Ends the wait of a request that has finished.
     func remove(_ operation: RequestOperation) {
         waiting.removeAll { $0 === operation }
+        processing.removeAll { $0 === operation }
         guard let connection = operation.opening else { return }
         operation.opening = nil
         connection.opener = nil
@@ -75,7 +120,7 @@ final class ConnectionPool: @unchecked Sendable {
     func lost(_ operation: RequestOperation, _ error: Error, isUnprocessed: Bool) {
         let reported = Self.reported(error)
         guard reported as? TransportError == .connectionLost, operation.isOnUsedConnection, !operation.isAnswered, !operation.isSentAgain,
-              operation.message.head.method == .GET || isUnprocessed, !isEnded else {
+              operation.method == .GET || isUnprocessed, !isEnded else {
             return operation.finish(.failure(reported))
         }
         operation.isSentAgain = true
@@ -97,11 +142,10 @@ final class ConnectionPool: @unchecked Sendable {
     func opened(_ connection: Connection) {
         isHTTP1 = connection.isHTTP1
         if let opener = connection.opener {
-            // the check accepted the connection for this request, also if the pins changed after it
             connection.opener = nil
             opener.opening = nil
-            waiting.removeAll { $0 === opener }
-            connection.send(opener)
+            // the pins can have changed during the check, and then the request waits for another connection
+            if connection.generation == check.generation() { process(opener, on: connection) }
         }
         serve()
         connection.rest()
@@ -114,7 +158,7 @@ final class ConnectionPool: @unchecked Sendable {
         if let opener = connection.opener {
             connection.opener = nil
             opener.opening = nil
-            opener.finish(.failure(error))
+            isRefused ? refused(opener, by: connection) : opener.finish(.failure(error))
         }
         // the requests that waited for this connection have their own timeout
         var isTimeout = error as? TransportError == .timedOut
@@ -122,7 +166,7 @@ final class ConnectionPool: @unchecked Sendable {
         let isReplaced = connections.contains { !$0.isRetired && ($0.isOpen || !isRefused) }
         if !isTimeout, !isReplaced {
             for operation in waiting where operation.opening == nil && operation.oldestConnection <= connection.id {
-                operation.finish(.failure(error))
+                isRefused ? refused(operation, by: connection) : operation.finish(.failure(error))
             }
         }
         serve()
@@ -137,7 +181,7 @@ final class ConnectionPool: @unchecked Sendable {
     func end() {
         loop.preconditionInEventLoop()
         isEnded = true
-        for operation in waiting { operation.finish(.failure(CancellationError())) }
+        for operation in waiting + processing { operation.finish(.failure(CancellationError())) }
         for connection in connections { connection.close(CancellationError()) }
     }
 
@@ -156,22 +200,25 @@ final class ConnectionPool: @unchecked Sendable {
         isServing = false
     }
 
-    private func serveOnce() {
-        guard !waiting.isEmpty else { return }
+    private func retireOldConnections() {
         // this waits while the SDK gives new pins, which is short
         let generation = check.generation()
         for connection in connections where connection.isOpen && (connection.generation != generation || connection.isExpired) {
             connection.retire()
         }
+    }
+
+    private func serveOnce() {
+        guard !waiting.isEmpty else { return }
+        retireOldConnections()
         for operation in waiting {
             guard let connection = connections.first(where: { $0.canSend && $0.id >= operation.oldestConnection }) else { continue }
-            waiting.removeAll { $0 === operation }
             if let opening = operation.opening {
                 // that connection stays for a later request
                 operation.opening = nil
                 opening.opener = nil
             }
-            connection.send(operation)
+            process(operation, on: connection)
         }
         let unassigned = waiting.filter { $0.opening == nil }
         if isHTTP1 == true {

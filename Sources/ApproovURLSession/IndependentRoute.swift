@@ -31,10 +31,14 @@ package struct IndependentCheck: Sendable {
     }
 }
 
-/// Sends the finished requests of one session.
+/// Adds the protection of the package to a request. It can block.
+package typealias IndependentProcessing = @Sendable (URLRequest) throws -> URLRequest
+
+/// Sends the requests of one session.
 package protocol IndependentTransport: Sendable {
-    /// Sends a request. The limit is the longest time for the complete request.
-    func send(_ request: URLRequest, limit: TimeInterval) async throws -> (HTTPURLResponse, Data)
+    /// Sends a request. The transport processes the request of the app each time immediately before it sends it. The limit
+    /// is the longest time for the complete request.
+    func send(_ request: URLRequest, limit: TimeInterval, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data)
     /// Closes the connections. The transport sends no more requests.
     func end()
 }
@@ -70,11 +74,11 @@ struct IndependentRoute: Sendable {
         }
     }
 
-    func execute(_ request: URLRequest) async throws -> (HTTPURLResponse, Data) {
+    func execute(_ request: URLRequest, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data) {
         try Task.checkCancellation()
         try validate(request)
         do {
-            return try await transport.send(request, limit: resourceTimeout)
+            return try await transport.send(Self.sentForm(of: request), limit: resourceTimeout, process: process)
         } catch let error as URLError where error.code == .serverCertificateUntrusted {
             throw ApproovRequestPathError.refusedConnection(to: request.url, cause: nil)
         }
@@ -102,10 +106,10 @@ extension ApproovService {
 final class IndependentExchange: ApproovExchange {
     private let job: Task<Void, Never>
 
-    init(route: IndependentRoute, request: URLRequest, handler: ApproovExchangeHandler) {
+    init(route: IndependentRoute, request: URLRequest, process: @escaping IndependentProcessing, handler: ApproovExchangeHandler) {
         job = Task.detached { [weak handler] in
             do {
-                let (response, data) = try await route.execute(request)
+                let (response, data) = try await route.execute(request, process: process)
                 guard !Task.isCancelled, let handler else { return }
                 handler.exchangeReceived(response: response, isCacheable: false)
                 if !data.isEmpty { handler.exchangeReceived(data: data) }

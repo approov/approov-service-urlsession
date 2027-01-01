@@ -62,19 +62,21 @@ struct SessionTransport: IndependentTransport {
 
     func end() { try? transport.get().end() }
 
-    func send(_ request: URLRequest, limit: TimeInterval) async throws -> (HTTPURLResponse, Data) {
+    func send(_ request: URLRequest, limit: TimeInterval, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data) {
         guard let url = request.url else { throw URLError(.badURL) }
         do {
-            let result = try await transport.get().send(request, limit: limit)
+            let result = try await transport.get().send(request, limit: limit, process: process)
             var headers: [String: String] = [:]
             for (name, value) in result.headers {
                 let key = name.lowercased()
                 headers[key] = headers[key].map { $0 + ", " + value } ?? value
             }
-            guard let response = HTTPURLResponse(url: url, statusCode: result.status,
+            guard let response = HTTPURLResponse(url: result.url ?? url, statusCode: result.status,
                     httpVersion: result.httpVersion == "h2" ? "HTTP/2" : "HTTP/1.1",
                     headerFields: headers) else { throw URLError(.badServerResponse) }
             return (response, result.body)
+        } catch let error as ProcessingError {
+            throw error.cause
         } catch ChannelError.connectTimeout, TransportError.timedOut {
             throw URLError(.timedOut)
         } catch let error as NWError {

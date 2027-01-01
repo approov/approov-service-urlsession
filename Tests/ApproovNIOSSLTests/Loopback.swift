@@ -40,7 +40,7 @@ struct Answer {
     var isComplete = true
     /// The server closes the connection after the last part.
     var closes = false
-    /// The server closes the connection when it has the request.
+    /// The server closes the connection when it has the request, after the pause.
     var isMissing = false
     /// Sent in place of an HTTP/1.1 response.
     var raw: String?
@@ -69,6 +69,7 @@ struct ServerRequest {
     let number: Int
     let head: HTTPRequestHead
     let body: String
+    let time = Date()
 }
 
 /// What the test server got. It counts the decrypted bytes before any HTTP parsing.
@@ -135,6 +136,10 @@ private func send(_ answer: Answer, on loop: EventLoop, part: @escaping (String)
     next()
 }
 
+private func close(_ channel: Channel, after pause: TimeInterval) {
+    channel.eventLoop.scheduleTask(in: .milliseconds(Int64(pause * 1000))) { channel.close(promise: nil) }
+}
+
 private final class Recorder: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
@@ -179,7 +184,7 @@ private final class Recorder: ChannelInboundHandler {
         write(respond(capture.record(context.channel, HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: first[0]), uri: first[1], headers: headers), body)), context)
     }
     private func write(_ answer: Answer, _ context: ChannelHandlerContext) {
-        if answer.isMissing { return context.close(promise: nil) }
+        if answer.isMissing { return close(context.channel, after: answer.pause) }
         if answer.isSilent { return }
         func write(_ text: String) { context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: text)), promise: nil) }
         if let raw = answer.raw {
@@ -232,7 +237,7 @@ private final class StreamRecorder: ChannelInboundHandler {
         }
     }
     private func answer(_ answer: Answer, _ context: ChannelHandlerContext, _ parent: Channel) {
-        if answer.isMissing { return parent.close(promise: nil) }
+        if answer.isMissing { return close(parent, after: answer.pause) }
         if let last = answer.goAway {
             parent.writeAndFlush(HTTP2Frame(streamID: .rootStream, payload: .goAway(lastStreamID: last, errorCode: .noError, opaqueData: nil)), promise: nil)
         }

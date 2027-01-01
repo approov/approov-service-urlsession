@@ -179,6 +179,11 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
 
     func testRefusesWrongOriginAndUnsupportedMethod() async throws {
         try initialize()
+        // these limits are checked before the processing
+        ApproovService.setRequestDecider { _ in
+            XCTFail("the request was processed")
+            return .proceed
+        }
         let s = try await Loopback.start()
         let client = session(s)
         defer { client.invalidateAndCancel(); s.server.close(promise: nil) }

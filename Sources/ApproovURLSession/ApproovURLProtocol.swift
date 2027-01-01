@@ -117,18 +117,17 @@ class ApproovURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
-        let written = requestOfApp(for: appTask, configuration: context.configuration)
+        let request = requestOfApp(for: appTask, configuration: context.configuration)
         // the token fetch can take a while, so it is not made on the thread of URLSession
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                var request = written
                 #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
                 if let route = context.independent {
                     guard appTask is URLSessionDataTask, !(appTask is URLSessionUploadTask) else {
                         throw URLError(.unsupportedURL)
                     }
-                    try route.validate(request)
-                    request = IndependentRoute.sentForm(of: request)
+                    self.send(request, on: route)
+                    return
                 }
                 #endif
                 var finished = try self.process(request, substitutesQuery: true)
@@ -222,14 +221,23 @@ class ApproovURLProtocol: URLProtocol {
             return
         }
         sentRequest = request
-        #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
-        if let route = context?.independent {
-            exchange = IndependentExchange(route: route, request: request, handler: self)
-            return
-        }
-        #endif
         exchange = context?.transport.send(request, isUpload: isUpload, priority: priority, handler: self)
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
+    // sends the request of the app on a route, which processes it when it has a connection
+    private func send(_ request: URLRequest, on route: IndependentRoute) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isStopped else {
+            return
+        }
+        exchange = IndependentExchange(route: route, request: request, process: { [weak self] request in
+            guard let self else { throw URLError(.cancelled) }
+            return try self.process(request, substitutesQuery: true)
+        }, handler: self)
+    }
+    #endif
 
     // MARK: the client
 

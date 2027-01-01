@@ -104,6 +104,14 @@ class NIOSSLTestCase: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The time that is left until the signatures of a request expire, when the server gets it.
+    func timeLeft(_ request: ServerRequest) throws -> TimeInterval {
+        let input = try XCTUnwrap(request.head.headers.first(name: "signature-input"))
+        let times = input.components(separatedBy: ";expires=").dropFirst().compactMap { TimeInterval($0.prefix { $0.isNumber }) }
+        XCTAssertEqual(times.count, 2)
+        return try XCTUnwrap(times.min()) - request.time.timeIntervalSince1970
+    }
+
     func session(_ server: Loopback, mode: HTTPMode = .negotiate) -> URLSession {
         return ApproovService.makeNIOSSLSession(host: "localhost", port: server.port, mode: mode)
     }
