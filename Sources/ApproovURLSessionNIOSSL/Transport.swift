@@ -232,7 +232,8 @@ final class Transport: Sendable {
         // the limits of the session, before the request waits
         let written = try makeMessage(request)
         let server = written.server, limits = NetworkLimits(request)
-        let operation = RequestOperation(method: written.head.method, loop: loop, timeout: Transport.amount(request.timeoutInterval), events: events) {
+        let operation = RequestOperation(method: written.head.method, hasStream: request.httpBodyStream != nil, loop: loop,
+                                         timeout: Transport.amount(request.timeoutInterval), events: events) {
             let processed: URLRequest
             do { processed = try process(request) } catch { throw ProcessingError(cause: error) }
             let message = try self.makeMessage(processed)
@@ -351,6 +352,8 @@ struct Message: Sendable {
 /// One request, from the call of the app to its result. Everything here runs on the event loop.
 final class RequestOperation: @unchecked Sendable {
     let method: HTTPMethod
+    /// The body of the request is a stream.
+    let hasStream: Bool
     /// Makes the message from the request of the app. It can block.
     let process: @Sendable () throws -> Message
     /// The message that is sent, or nil before the processing.
@@ -366,8 +369,9 @@ final class RequestOperation: @unchecked Sendable {
     private(set) var finished = false
     /// The app does not want more of the response now.
     private(set) var isSuspended = false
-    /// The body stream that is sent now.
+    /// The last body stream that the app gave.
     private var body: BodyStream?
+    private var isBodyUsed = false
     // counts how many times the app was asked for a stream
     private var bodyCount = 0
     private var isWaitingForBody = false
@@ -392,8 +396,10 @@ final class RequestOperation: @unchecked Sendable {
     /// The processing is complete at least once, so the package has the pins of a token fetch.
     var isProcessed = false
 
-    init(method: HTTPMethod, loop: EventLoop, timeout: TimeAmount, events: RequestEvents, process: @escaping @Sendable () throws -> Message) {
+    init(method: HTTPMethod, hasStream: Bool, loop: EventLoop, timeout: TimeAmount, events: RequestEvents,
+         process: @escaping @Sendable () throws -> Message) {
         self.method = method
+        self.hasStream = hasStream
         self.process = process
         result = loop.makePromise(of: Void.self)
         self.timeout = timeout
@@ -419,12 +425,16 @@ final class RequestOperation: @unchecked Sendable {
         connection?.setReads(!isSuspended, for: self)
     }
 
-    /// Asks the app for a body stream. The time does not count until the app gives it.
-    func openBody(_ completion: @escaping (BodyStream) -> Void) {
+    /// The request cannot be sent before the app gives a body stream: there is none yet, or the last one is used.
+    var needsBody: Bool { return hasStream && (body == nil || isBodyUsed) }
+
+    /// Asks the app for a body stream, and keeps it without opening it. The time does not count until the app gives it.
+    func getBody(_ completion: @escaping () -> Void) {
         let loop = result.futureResult.eventLoop, completion = NIOLoopBound(completion, eventLoop: loop)
         // a request that is sent again can have an old one
         body?.close()
         body = nil
+        isBodyUsed = false
         bodyCount += 1
         let number = bodyCount
         isWaitingForBody = true
@@ -436,9 +446,16 @@ final class RequestOperation: @unchecked Sendable {
                 self.body = body
                 self.isWaitingForBody = false
                 self.progress()
-                completion.value(body)
+                completion.value()
             }
         }
+    }
+
+    /// Gives the body stream for one use, or nil if there is none.
+    func useBody() -> BodyStream? {
+        guard !needsBody else { return nil }
+        isBodyUsed = true
+        return body
     }
 
     /// A part of the body was sent.

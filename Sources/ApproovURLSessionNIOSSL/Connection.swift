@@ -520,14 +520,13 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
             channel.write(HTTPClientRequestPart.head(message.head), promise: nil)
             send(data, from: 0, for: operation, to: channel)
         case .stream(let length):
-            operation.openBody { body in
-                guard self.operation === operation else { return }
-                var head = message.head
-                // SwiftNIO does not add this for each method
-                if length == nil, self.connection.isHTTP1 { head.headers.add(name: "Transfer-Encoding", value: "chunked") }
-                channel.writeAndFlush(HTTPClientRequestPart.head(head), promise: nil)
-                self.send(body, sent: 0, of: length, for: operation, to: channel)
-            }
+            // the pool got the stream before the processing
+            guard let body = operation.useBody() else { return operation.finish(.failure(URLError(.requestBodyStreamExhausted))) }
+            var head = message.head
+            // SwiftNIO does not add this for each method
+            if length == nil, connection.isHTTP1 { head.headers.add(name: "Transfer-Encoding", value: "chunked") }
+            channel.writeAndFlush(HTTPClientRequestPart.head(head), promise: nil)
+            send(body, sent: 0, of: length, for: operation, to: channel)
         }
     }
 

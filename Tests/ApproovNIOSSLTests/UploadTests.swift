@@ -91,6 +91,17 @@ private final class DownloadingDelegate: UploadDelegate, URLSessionDownloadDeleg
     }
 }
 
+/// Counts how many times the package processes a request.
+private final class ProcessingCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() -> ApproovDecision {
+        lock.withLock { count += 1 }
+        return .proceed
+    }
+}
+
 /// The uploads of a session from makeNIOSSLSession. Most cases run also on a session from makeSession, and the results
 /// must be the same.
 final class UploadTests: NIOSSLTestCase, @unchecked Sendable {
@@ -399,22 +410,55 @@ final class UploadTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
-    // The time without progress does not count while the delegate has no stream yet. A task from makeSession fails with
-    // timedOut here.
+    // redirects to /end; an idle HTTP/1.1 connection then closes after one second
+    private let redirectsOnce: Respond = { request in
+        if request.head.uri != "/redirected" { return Answer() }
+        return Answer(status: 307, headers: [("Location", "/end")] + (request.head.version.major == 2 ? [] : [("Keep-Alive", "timeout=1")]))
+    }
+
+    // The time without progress does not count while the delegate has no stream yet, and the package processes the request
+    // after that. A task from makeSession fails with timedOut here.
     func testADelegateThatGivesTheStreamLate() async throws {
         try initialize()
-        try await each({ $0.head.uri == "/end" ? Answer() : Answer(status: 307, headers: [("Location", "/end")]) }) { server, sessions, http2 in
+        try await each(redirectsOnce) { server, sessions, http2 in
+            let processed = ProcessingCount()
+            ApproovService.setRequestDecider { _ in processed.add() }
             let delegate = UploadDelegate(streams: [InputStream(data: Data("body".utf8))])
-            let task = sessions[1].uploadTask(withStreamedRequest: request(server, timeout: 1))
+            let task = sessions[1].uploadTask(withStreamedRequest: request(server, "/redirected", timeout: 1))
             task.delegate = delegate
             task.resume()
             await wait("the second question \(http2)") { delegate.askedCount == 2 }
             try await Task.sleep(nanoseconds: 2_500_000_000)
             XCTAssertFalse(delegate.isEnded, "\(http2)")
+            XCTAssertEqual(processed.value, 1, "\(http2)")
             delegate.give(InputStream(data: Data("late".utf8)))
             await wait("the end \(http2)") { delegate.isEnded }
             XCTAssertNil(delegate.error, "\(http2)")
-            XCTAssertEqual(server.capture.requests.last?.body, "late", "\(http2)")
+            XCTAssertEqual(processed.value, 2, "\(http2)")
+            let last = try XCTUnwrap(server.capture.requests.last)
+            XCTAssertEqual(last.body, "late", "\(http2)")
+            try assertSigned(last.head, "\(http2)")
+            XCTAssertEqual(server.capture.requests.map { $0.connection }, http2 ? [0, 0] : [0, 1], "\(http2)")
+        }
+    }
+
+    func testACancelWhileTheDelegateHasNoStream() async throws {
+        try initialize()
+        try await each({ $0.head.uri == "/redirected" ? Answer(status: 307, headers: [("Location", "/end")]) : Answer() }) { server, sessions, http2 in
+            let delegate = UploadDelegate(streams: [InputStream(data: Data("body".utf8))])
+            let task = sessions[1].uploadTask(withStreamedRequest: request(server, "/redirected"))
+            task.delegate = delegate
+            task.resume()
+            await wait("the second question \(http2)") { delegate.askedCount == 2 }
+            task.cancel()
+            await wait("the end \(http2)") { delegate.isEnded }
+            XCTAssertEqual(delegate.code, .cancelled, "\(http2)")
+            delegate.give(InputStream(data: Data("late".utf8)))
+            try await Task.sleep(nanoseconds: 200_000_000)
+            let (data, _) = try await sessions[1].data(for: request(server, "/next", "GET"))
+            XCTAssertEqual(String(decoding: data, as: UTF8.self), "ok", "\(http2)")
+            XCTAssertEqual(server.capture.requests.map { $0.head.uri }, ["/redirected", "/next"], "\(http2)")
+            XCTAssertEqual(server.capture.connections, 1, "\(http2)")
         }
     }
 

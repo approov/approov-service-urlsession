@@ -35,7 +35,7 @@ final class ConnectionPool: @unchecked Sendable {
     private(set) var connections: [Connection] = []
     // the next request is the first one
     private(set) var waiting: [RequestOperation] = []
-    // these have a place on a connection, or look for new pins
+    // these have a place on a connection, look for new pins, or wait for a body stream
     private var processing: [RequestOperation] = []
     private var lastID = 0
     // nil while the version of the server is not known
@@ -68,6 +68,7 @@ final class ConnectionPool: @unchecked Sendable {
     // Processes a request, and then sends it at once if it still has its place. Another connection needs new signatures,
     // and the processing can change the pins.
     private func process(_ operation: RequestOperation, on connection: Connection) {
+        guard !operation.needsBody else { return getBody(for: operation) }
         connection.reserve(operation)
         run(operation) { message in
             connection.release(operation)
@@ -79,6 +80,18 @@ final class ConnectionPool: @unchecked Sendable {
             }
             self.waiting.insert(operation, at: 0)
             connection.rest()
+        }
+    }
+
+    // Gets the body stream of a request before its processing, because the app can take longer than the signatures are
+    // valid. The request has no place on a connection during this time, and looks for a connection after it.
+    private func getBody(for operation: RequestOperation) {
+        waiting.removeAll { $0 === operation }
+        processing.append(operation)
+        operation.getBody {
+            self.processing.removeAll { $0 === operation }
+            self.waiting.insert(operation, at: 0)
+            self.serve()
         }
     }
 
