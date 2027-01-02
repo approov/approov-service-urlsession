@@ -27,6 +27,8 @@ import NIOTransportServices
 /// One connection of a session. Everything here runs on the event loop.
 final class Connection: @unchecked Sendable {
     private enum State { case opening, open, closed }
+    /// The receive window of an HTTP/2 stream, in bytes.
+    private static let streamWindow = 1 << 21
 
     /// A later connection has a higher number.
     let id: Int
@@ -120,9 +122,15 @@ final class Connection: @unchecked Sendable {
                 try pipeline.addHandler(reader)
                 self.reader = reader
             } else {
+                try pipeline.addHandler(FrameSplitter())
+                // the windows of URLSession
+                var connection = NIOHTTP2Handler.ConnectionConfiguration(), streams = NIOHTTP2Handler.StreamConfiguration()
+                connection.initialSettings.append(HTTP2Setting(parameter: .initialWindowSize, value: Self.streamWindow))
+                connection.targetWindowSize = 10 << 20
+                streams.targetWindowSize = Self.streamWindow
                 // the handler can send the HTTP/2 preface when it is added
                 multiplexer = try pipeline.configureHTTP2Pipeline(
-                    mode: .client, connectionConfiguration: .init(), streamConfiguration: .init(),
+                    mode: .client, connectionConfiguration: connection, streamConfiguration: streams,
                     inboundStreamInitializer: { stream in stream.close() })
                 try pipeline.addHandler(FrameReader(self))
             }
@@ -434,6 +442,39 @@ final class ConnectionHandler: ChannelInboundHandler {
     }
 }
 
+// Gives the bytes of the server to the HTTP/2 handler, so that one buffer never contains bytes of two frames. The parser of
+// the handler keeps the bytes after a frame in its buffer. If a stream still holds the frame, the parser copies that buffer
+// and makes it larger for each frame.
+private final class FrameSplitter: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+    private static let headerSize = 9
+    // the part of a header that is here
+    private var header = ByteBuffer()
+    // the bytes of the payload that are not here yet
+    private var rest = 0
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var buffer = unwrapInboundIn(data)
+        while buffer.readableBytes > 0 {
+            if rest > 0 {
+                guard let part = buffer.readSlice(length: min(rest, buffer.readableBytes)) else { return }
+                rest -= part.readableBytes
+                context.fireChannelRead(wrapInboundOut(part))
+                continue
+            }
+            guard var part = buffer.readSlice(length: min(Self.headerSize - header.readableBytes, buffer.readableBytes)) else { return }
+            header.writeBuffer(&part)
+            // the first 3 bytes are the length of the payload
+            guard header.readableBytes == Self.headerSize, let length = header.getBytes(at: header.readerIndex, length: 3) else { continue }
+            let complete = header
+            header = ByteBuffer()
+            rest = length.reduce(0) { $0 << 8 | Int($1) }
+            context.fireChannelRead(wrapInboundOut(complete))
+        }
+    }
+}
+
 // sees the HTTP/2 frames of the connection, and the errors that end it
 private final class FrameReader: ChannelInboundHandler {
     typealias InboundIn = HTTP2Frame
@@ -520,7 +561,8 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
                     guard sent == length ?? sent else { return operation.finish(.failure(URLError(.requestBodyStreamExhausted))) }
                     self.sendEnd(for: operation, to: channel)
                 case .failure(let error):
-                    operation.finish(.failure(BodyError(cause: error)))
+                    // URLSession gives the error of the stream only with HTTP/1.1
+                    operation.finish(.failure(self.connection.isHTTP1 ? BodyError(cause: error) : TransportError.connectionLost))
                 }
             }
         }

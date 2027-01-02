@@ -419,7 +419,7 @@ final class RequestOperation: @unchecked Sendable {
         connection?.setReads(!isSuspended, for: self)
     }
 
-    /// Asks the app for a body stream. The time does not count until the app gives it, as for any URLSession.
+    /// Asks the app for a body stream. The time does not count until the app gives it.
     func openBody(_ completion: @escaping (BodyStream) -> Void) {
         let loop = result.futureResult.eventLoop, completion = NIOLoopBound(completion, eventLoop: loop)
         // a request that is sent again can have an old one

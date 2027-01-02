@@ -61,7 +61,7 @@ var optionalProducts: [Product] = []
 #if compiler(>=6.2)
 packageDependencies += [
     .package(url: "https://github.com/apple/swift-nio.git", from: "2.98.0"),
-    .package(url: "https://github.com/apple/swift-nio-http2.git", from: "1.27.0"),
+    .package(url: "https://github.com/apple/swift-nio-http2.git", from: "1.42.0"),
     .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.39.1"),
     .package(url: "https://github.com/apple/swift-nio-transport-services.git", from: "1.24.0"),
 ]
