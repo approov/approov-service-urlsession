@@ -84,10 +84,24 @@ final class TransferTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
-    // runs a case with each HTTP version, and gives a session of each kind
-    private func each(_ respond: @escaping Respond, _ body: (Loopback, URLSession, String) async throws -> Void) async throws {
+    // the memory that the process uses, in bytes
+    private func memory() throws -> Int64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        XCTAssertEqual(result, KERN_SUCCESS)
+        return Int64(info.phys_footprint)
+    }
+
+    // runs a case with each HTTP version, and gives a session of each kind, or only the one from makeNIOSSLSession
+    private func each(onlyNIO: Bool = false, _ respond: @escaping Respond,
+                      _ body: (Loopback, URLSession, String) async throws -> Void) async throws {
         for http2 in [false, true] {
-            for isNIO in [false, true] {
+            for isNIO in onlyNIO ? [true] : [false, true] {
                 let server = try await Loopback.start(respond: respond, http2: http2)
                 let session = isNIO ? self.session(server) : ApproovService.makeSession(configuration: .ephemeral)
                 try await body(server, session, "\(isNIO ? "makeNIOSSLSession" : "makeSession") \(http2)")
@@ -99,9 +113,12 @@ final class TransferTests: NIOSSLTestCase, @unchecked Sendable {
 
     // MARK: responses in parts
 
+    // URLSession holds the first bytes of a response without a type
+    private static let binary = [("Content-Type", "application/octet-stream")]
+
     func testTheFirstPartComesBeforeTheLast() async throws {
         try initialize()
-        try await each({ _ in Answer(parts: ["first"], isComplete: false) }) { server, session, name in
+        try await each({ _ in Answer(headers: Self.binary, parts: ["first"], isComplete: false) }) { server, session, name in
             let task = session.dataTask(with: request(server)), delegate = TaskDelegate()
             task.delegate = delegate
             task.resume()
@@ -117,7 +134,7 @@ final class TransferTests: NIOSSLTestCase, @unchecked Sendable {
 
     func testAConnectionThatClosesInTheMiddleOfAResponse() async throws {
         try initialize()
-        try await each({ _ in Answer(parts: ["first"], pause: 0.1, isComplete: false, closes: true) }) { server, session, name in
+        try await each({ _ in Answer(headers: Self.binary, parts: ["first"], pause: 0.1, isComplete: false, closes: true) }) { server, session, name in
             let task = session.dataTask(with: request(server)), delegate = TaskDelegate()
             task.delegate = delegate
             task.resume()
@@ -127,17 +144,20 @@ final class TransferTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    // a task from makeSession fails here, because URLSession counts the time that the delegate takes
     func testADelegateThatReadsSlowly() async throws {
         try initialize()
         let size = 300_000_000
-        try await each({ $0.head.uri == "/large" ? Answer(size: size) : Answer() }) { server, session, name in
+        try await each(onlyNIO: true, { $0.head.uri == "/large" ? Answer(size: size) : Answer() }) { server, session, name in
             // the time without progress is shorter than the time that the delegate takes
             let gate = DispatchSemaphore(value: 0)
             let task = session.dataTask(with: request(server, "/large", timeout: 1)), delegate = TaskDelegate(gate: gate)
             task.delegate = delegate
+            let before = try memory()
             task.resume()
             await wait("the first part \(name)") { !delegate.data.isEmpty }
             try await Task.sleep(nanoseconds: 3_000_000_000)
+            XCTAssertLessThan(try memory() - before, 50_000_000, name)
             let sent = server.capture.sentCount
             XCTAssertLessThan(sent, size / 3, name)
             XCTAssertFalse(delegate.isEnded, "\(name) \(String(describing: delegate.code))")
@@ -150,6 +170,18 @@ final class TransferTests: NIOSSLTestCase, @unchecked Sendable {
             let (data, _) = try await session.data(for: request(server))
             XCTAssertEqual(String(decoding: data, as: UTF8.self), "ok", name)
         }
+    }
+
+    func testTheWindowsOfHTTP2() async throws {
+        try initialize()
+        let server = try await Loopback.start(http2: true), session = self.session(server)
+        let (data, _) = try await session.data(for: request(server))
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "ok")
+        XCTAssertEqual(server.capture.clientSettings.last { $0.parameter == .initialWindowSize }?.value, 1 << 21)
+        // the client adds to the window after the first data
+        await wait("the window of the connection") { server.capture.connectionWindow > 10_000_000 }
+        session.invalidateAndCancel()
+        try await server.server.close().get()
     }
 
     // a response can be complete while its transfer is stopped, and then the connection must read again

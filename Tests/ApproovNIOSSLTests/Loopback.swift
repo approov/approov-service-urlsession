@@ -121,6 +121,8 @@ final class Capture: @unchecked Sendable {
     private var all = [ServerRequest]()
     private var mixed = false
     private var sent = 0
+    private var settings = [HTTP2Setting]()
+    private var increments = 0
 
     var requests: [ServerRequest] { lock.withLock { all } }
     var heads: [HTTPRequestHead] { requests.map { $0.head } }
@@ -137,6 +139,19 @@ final class Capture: @unchecked Sendable {
     /// The written bytes of the bodies that have a size.
     var sentCount: Int { lock.withLock { sent } }
     func addSent(_ count: Int) { lock.withLock { sent += count } }
+    /// The HTTP/2 settings that the clients announced.
+    var clientSettings: [HTTP2Setting] { lock.withLock { settings } }
+    /// The bytes that the clients added to the windows of their HTTP/2 connections.
+    var connectionWindow: Int { lock.withLock { increments } }
+    func addFrame(_ frame: HTTP2Frame) {
+        lock.withLock {
+            switch frame.payload {
+            case .settings(.settings(let new)): settings += new
+            case .windowUpdate(let increment) where frame.streamID == .rootStream: increments += increment
+            default: break
+            }
+        }
+    }
     func channel(_ connection: Int) -> Channel { lock.withLock { channels[connection] } }
 
     func record(_ channel: Channel, _ head: HTTPRequestHead, _ body: String) -> ServerRequest {
@@ -326,6 +341,17 @@ private final class Recorder: ChannelInboundHandler {
     }
 }
 
+/// Records the HTTP/2 frames of a connection.
+private final class FrameRecorder: ChannelInboundHandler {
+    typealias InboundIn = HTTP2Frame
+    private let capture: Capture
+    init(_ capture: Capture) { self.capture = capture }
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        capture.addFrame(unwrapInboundIn(data))
+        context.fireChannelRead(data)
+    }
+}
+
 /// Records the decoded requests of HTTP/2.
 private final class StreamRecorder: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
@@ -426,6 +452,7 @@ struct Loopback {
                                 try handlers.addHandler(StreamRecorder(capture, respond, answersHead))
                             }
                         }
+                        try pipeline.addHandler(FrameRecorder(capture))
                     }
                 }.futureResult
             }.bind(host: address, port: 0).get()
