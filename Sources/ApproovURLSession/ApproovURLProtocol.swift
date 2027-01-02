@@ -126,7 +126,7 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
             do {
                 #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
                 if let route = context.independent {
-                    guard (appTask is URLSessionDataTask && !(appTask is URLSessionUploadTask)) || appTask is URLSessionDownloadTask else {
+                    guard appTask is URLSessionDataTask || appTask is URLSessionDownloadTask else {
                         throw URLError(.unsupportedURL)
                     }
                     self.send(request, on: route)
@@ -237,11 +237,20 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
         guard !isStopped else {
             return
         }
+        if bodySource == nil {
+            // the stream of a data task, and the one of an upload task that is already here
+            firstStream = request.httpBodyStream
+        }
         // the target of a resumed download gets no protection
         exchange = IndependentExchange(route: route, request: request, appURL: appURL, processesTargets: resumedHeaderNames == nil,
                                        process: { [weak self] request, isAppURL in
             guard let self else { throw URLError(.cancelled) }
-            return try self.process(request, substitutesQuery: isAppURL)
+            var finished = try self.process(request, substitutesQuery: isAppURL)
+            if self.bodySource != nil, finished.httpBodyStream != nil {
+                // the length of data or a file, which the signatures do not cover
+                finished.setValue(self.request.value(forHTTPHeaderField: "Content-Length"), forHTTPHeaderField: "Content-Length")
+            }
+            return finished
         }, handler: self)
     }
     #endif

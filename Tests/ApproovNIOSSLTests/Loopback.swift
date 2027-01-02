@@ -50,7 +50,8 @@ extension Transport {
     /// Sends a request, and gets the complete response.
     func send(_ request: URLRequest, limit: TimeInterval = 604_800, process: @escaping IndependentProcessing = { $0 }) async throws -> TransportResponse {
         let collected = Collected()
-        let events = RequestEvents(head: { collected.set($0) }, body: { collected.append($0) }, flow: IndependentFlow())
+        let events = RequestEvents(head: { collected.set($0) }, body: { collected.append($0) },
+                                   needsBody: { _ in }, sent: { _, _, _ in }, flow: IndependentFlow())
         try await send(request, limit: limit, events: events, process: process)
         return try XCTUnwrap(collected.response)
     }
@@ -163,6 +164,8 @@ final class Capture: @unchecked Sendable {
 }
 
 typealias Respond = @Sendable (ServerRequest) -> Answer
+/// Tells if the server answers a request when it has the head, and not when the request is complete.
+typealias AnswersHead = @Sendable (HTTPRequestHead) -> Bool
 
 // sends the parts of a body, with a pause before each
 private func send(_ answer: Answer, isHead: Bool, on loop: EventLoop, part: @escaping (String) -> Void, end: @escaping () -> Void) {
@@ -198,12 +201,21 @@ private final class Recorder: ChannelInboundHandler {
     let capture: Capture
     // nil for HTTP/2
     let respond: Respond?
-    private var text = ""
+    let answersHead: AnswersHead
+    // the bytes that are not parsed
+    private var bytes = Data()
+    // the request whose body is not complete
+    private var head: HTTPRequestHead?
+    private var body = Data()
+    // the rest of a body with a length, or nil for a body in chunks
+    private var rest: Int?
+    private var isAnswered = false
     private var isAnswering = false
 
-    init(_ capture: Capture, _ respond: Respond?) {
+    init(_ capture: Capture, _ respond: Respond?, _ answersHead: @escaping AnswersHead) {
         self.capture = capture
         self.respond = respond
+        self.answersHead = answersHead
     }
     func channelActive(context: ChannelHandlerContext) {
         capture.connected(context.channel)
@@ -216,25 +228,65 @@ private final class Recorder: ChannelInboundHandler {
             context.fireChannelRead(data)
             return
         }
-        if isAnswering { capture.isPipelined = true }
-        text += String(buffer: buffer)
+        if isAnswering, head == nil { capture.isPipelined = true }
+        bytes.append(contentsOf: buffer.readableBytesView)
         answerNext(context)
     }
     private func answerNext(_ context: ChannelHandlerContext) {
-        guard !isAnswering, let respond, let end = text.range(of: "\r\n\r\n") else { return }
-        var lines = text[..<end.lowerBound].components(separatedBy: "\r\n")
+        guard let respond else { return }
+        while true {
+            if head == nil {
+                guard !isAnswering, let next = takeHead() else { return }
+                head = next
+                body = Data()
+                let isChunked = next.headers.first(name: "transfer-encoding") == "chunked"
+                rest = isChunked ? nil : next.headers.first(name: "content-length").flatMap { Int($0) } ?? 0
+                isAnswered = answersHead(next)
+                if isAnswered { answer(respond(capture.record(context.channel, next, "")), next, context) }
+            }
+            guard takeBody(), let complete = head else { return }
+            head = nil
+            if !isAnswered { answer(respond(capture.record(context.channel, complete, String(decoding: body, as: UTF8.self))), complete, context) }
+        }
+    }
+    private func answer(_ answer: Answer, _ head: HTTPRequestHead, _ context: ChannelHandlerContext) {
+        isAnswering = true
+        write(answer, isHead: head.method == .HEAD, context)
+    }
+    // takes the bytes before a separator, and removes the separator
+    private func take(until separator: String) -> String? {
+        guard let end = bytes.range(of: Data(separator.utf8)) else { return nil }
+        let text = String(decoding: bytes[..<end.lowerBound], as: UTF8.self)
+        bytes = Data(bytes[end.upperBound...])
+        return text
+    }
+    private func takeHead() -> HTTPRequestHead? {
+        guard var lines = take(until: "\r\n\r\n")?.components(separatedBy: "\r\n") else { return nil }
         let first = lines.removeFirst().components(separatedBy: " ")
+        guard first.count == 3 else { return nil }
         let headers = HTTPHeaders(lines.compactMap { line in
             line.firstIndex(of: ":").map { (String(line[..<$0]), line[line.index(after: $0)...].trimmingCharacters(in: .whitespaces)) }
         })
-        let length = headers.first(name: "content-length").flatMap { Int($0) } ?? 0
-        let rest = text[end.upperBound...].utf8
-        guard first.count == 3, rest.count >= length else { return }
-        let body = String(decoding: rest.prefix(length), as: UTF8.self)
-        text = String(decoding: rest.dropFirst(length), as: UTF8.self)
-        isAnswering = true
-        let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: first[0]), uri: first[1], headers: headers)
-        write(respond(capture.record(context.channel, head, body)), isHead: head.method == .HEAD, context)
+        return HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: first[0]), uri: first[1], headers: headers)
+    }
+    // tells if the body is complete
+    private func takeBody() -> Bool {
+        if let count = rest {
+            let part = bytes.prefix(count)
+            body.append(part)
+            bytes = Data(bytes.dropFirst(part.count))
+            rest = count - part.count
+            return rest == 0
+        }
+        while let end = bytes.range(of: Data("\r\n".utf8)) {
+            let size = Int(String(decoding: bytes[..<end.lowerBound], as: UTF8.self), radix: 16) ?? 0
+            let content = bytes[end.upperBound...]
+            guard content.count >= size + 2 else { return false }
+            body.append(content.prefix(size))
+            bytes = Data(content.dropFirst(size + 2))
+            if size == 0 { return true }
+        }
+        return false
     }
     private func write(_ answer: Answer, isHead: Bool, _ context: ChannelHandlerContext) {
         if answer.isMissing { return close(context.channel, after: answer.pause) }
@@ -280,12 +332,19 @@ private final class StreamRecorder: ChannelInboundHandler {
     typealias OutboundOut = HTTPServerResponsePart
     let capture: Capture
     let respond: Respond
+    let answersHead: AnswersHead
     private var head: HTTPRequestHead?
     private var body = ""
-    init(_ capture: Capture, _ respond: @escaping Respond) { self.capture = capture; self.respond = respond }
+    init(_ capture: Capture, _ respond: @escaping Respond, _ answersHead: @escaping AnswersHead) {
+        self.capture = capture
+        self.respond = respond
+        self.answersHead = answersHead
+    }
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         switch unwrapInboundIn(data) {
-        case .head(let head): self.head = head
+        case .head(let head):
+            guard answersHead(head), let parent = context.channel.parent else { return self.head = head }
+            answer(respond(capture.record(parent, head, "")), isHead: head.method == .HEAD, context, parent)
         case .body(let part): body += String(buffer: part)
         case .end:
             guard let head, let parent = context.channel.parent else { return }
@@ -334,7 +393,7 @@ struct Loopback {
     var port: Int { server.localAddress!.port! }
 
     static func start(version: TLSVersion = .tlsv13, chain: [String] = [Fixture.good, Fixture.intermediate],
-                      answer: Answer = Answer(), respond: Respond? = nil,
+                      answer: Answer = Answer(), respond: Respond? = nil, answersHead: @escaping AnswersHead = { _ in false },
                       stall: Bool = false, http2: Bool = false, advertise: Bool = true, streamLimit: Int = 100,
                       handshakeDelay: TimeInterval = 0, address: String = "127.0.0.1") async throws -> Loopback {
         let respond = respond ?? { _ in answer }
@@ -354,7 +413,7 @@ struct Loopback {
                     let pipeline = channel.pipeline.syncOperations
                     // A stalled endpoint accepts TCP but never answers the TLS ClientHello.
                     if !stall { try pipeline.addHandler(NIOSSLServerHandler(context: ctx)) }
-                    try pipeline.addHandler(Recorder(capture, http2 ? nil : respond))
+                    try pipeline.addHandler(Recorder(capture, http2 ? nil : respond, answersHead))
                     if http2 {
                         var connection = NIOHTTP2Handler.ConnectionConfiguration()
                         connection.initialSettings = [HTTP2Setting(parameter: .maxConcurrentStreams, value: streamLimit)]
@@ -364,7 +423,7 @@ struct Loopback {
                             stream.eventLoop.makeCompletedFuture {
                                 let handlers = stream.pipeline.syncOperations
                                 try handlers.addHandler(HTTP2FramePayloadToHTTP1ServerCodec())
-                                try handlers.addHandler(StreamRecorder(capture, respond))
+                                try handlers.addHandler(StreamRecorder(capture, respond, answersHead))
                             }
                         }
                     }

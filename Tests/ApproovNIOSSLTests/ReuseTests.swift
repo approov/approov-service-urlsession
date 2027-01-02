@@ -1152,7 +1152,8 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 1)
             })
             let sender = SessionTransport(transport: .success(transport))
-            let client = IndependentClient(response: { _ in XCTFail("a response") }, data: { _ in }, flow: IndependentFlow())
+            let client = IndependentClient(response: { _ in XCTFail("a response") }, data: { _ in },
+                                           needsBody: { _ in }, sent: { _, _, _ in }, flow: IndependentFlow())
             let tasks = [nil, "body", nil].map { post in
                 let request = self.request(server, post: post)
                 return Task { try await sender.send(request, limit: 60, client: client, process: { $0 }) }

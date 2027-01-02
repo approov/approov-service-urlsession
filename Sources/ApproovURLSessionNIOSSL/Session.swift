@@ -29,8 +29,9 @@ extension ApproovService {
      * - It sends https requests to any host. An http request fails. The system loads other URLs, such as data: and file:,
      *   as for any URLSession.
      * - It removes a user name and a password from the URL of a request.
-     * - It supports data tasks and download tasks, with each method except CONNECT and TRACE. Any other task fails.
-     * - The body of a request is in memory. A body stream is not supported.
+     * - It supports each method except CONNECT and TRACE. A GET or HEAD request with a body fails.
+     * - WebSocket tasks and background tasks fail. The session does not use the protocol of Apple for uploads that can
+     *   continue after an interruption.
      * - It follows redirects to https URLs only. A redirect to any other URL fails.
      * - It has no cookies, no cache, no proxy, no HTTP authentication and no delegate of the session. A delegate of a task
      *   can follow, change or stop a redirect.
@@ -76,9 +77,12 @@ struct SessionTransport: IndependentTransport {
     func send(_ request: URLRequest, limit: TimeInterval, client: IndependentClient, process: @escaping IndependentProcessing) async throws {
         guard let url = request.url else { throw URLError(.badURL) }
         do {
-            let events = RequestEvents(head: { client.response(try Self.response(from: $0, url: url)) }, body: client.data, flow: client.flow)
+            let events = RequestEvents(head: { client.response(try Self.response(from: $0, url: url)) }, body: client.data,
+                                       needsBody: client.needsBody, sent: client.sent, flow: client.flow)
             try await transport.get().send(request, limit: limit, events: events, process: process)
         } catch let error as ProcessingError {
+            throw error.cause
+        } catch let error as BodyError {
             throw error.cause
         } catch let error as URLError {
             throw error

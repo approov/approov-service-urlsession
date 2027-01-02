@@ -72,6 +72,11 @@ package struct IndependentClient: Sendable {
     package let response: @Sendable (HTTPURLResponse) -> Void
     /// Gets each part of the body of the response.
     package let data: @Sendable (Data) -> Void
+    /// Gets a body stream that is not open, each time the body is sent. If there is none, the request is cancelled.
+    package let needsBody: @Sendable (@escaping (InputStream) -> Void) -> Void
+    /// Gets the sizes of a part of the body that was sent, of the parts so far, and of the body. The last one is -1 if it
+    /// is not known.
+    package let sent: @Sendable (Int64, Int64, Int64) -> Void
     package let flow: IndependentFlow
 }
 
@@ -108,10 +113,10 @@ struct IndependentRoute: Sendable {
     func validate(_ request: URLRequest) throws {
         let scheme = request.url?.scheme?.lowercased()
         if scheme == "http" { throw URLError(.appTransportSecurityRequiresSecureConnection) }
-        guard scheme == "https", request.httpBodyStream == nil, let method = request.httpMethod, !["CONNECT", "TRACE"].contains(method) else {
+        guard scheme == "https", let method = request.httpMethod, !["CONNECT", "TRACE"].contains(method) else {
             throw URLError(.unsupportedURL)
         }
-        if ["GET", "HEAD"].contains(method), request.httpBody?.isEmpty == false { throw URLError(.dataLengthExceedsMaximum) }
+        if ["GET", "HEAD"].contains(method), request.httpBody?.isEmpty == false || request.httpBodyStream != nil { throw URLError(.dataLengthExceedsMaximum) }
     }
 
     /// Sends a request and follows its redirects. The closure for the processing also gets the information if the URL is
@@ -177,6 +182,7 @@ extension IndependentRoute {
         guard let target = target(of: location, from: url) else { throw URLError(.cannotFindHost) }
         if status == 303 || (status < 303 && next.httpMethod == "POST") {
             next.httpMethod = "GET"
+            // this also removes a stream
             next.httpBody = nil
             for name in ["Content-Length", "Content-Type"] { next.setValue(nil, forHTTPHeaderField: name) }
         }
@@ -232,7 +238,7 @@ private final class HeldRedirect: @unchecked Sendable {
             if IndependentRoute.location(of: $0) == nil { client.response($0) } else { response = $0 }
         }, data: { [self] in
             if response == nil { client.data($0) } else { data.append($0) }
-        }, flow: client.flow)
+        }, needsBody: client.needsBody, sent: client.sent, flow: client.flow)
     }
 
     func give(to client: IndependentClient) {
@@ -326,7 +332,9 @@ final class IndependentExchange: ApproovExchange {
         self.receiver = receiver
         self.flow = flow
         let client = IndependentClient(response: { receiver.handler?.exchangeReceived(response: $0, isCacheable: false) },
-                                       data: { receiver.handler?.exchangeReceived(data: $0) }, flow: flow)
+                                       data: { receiver.handler?.exchangeReceived(data: $0) },
+                                       needsBody: { answer in receiver.handler?.exchangeNeedsNewBody { $0.map(answer) } },
+                                       sent: { receiver.handler?.exchangeSent(bytes: $0, total: $1, expected: $2) }, flow: flow)
         job = Task.detached {
             do {
                 try await route.execute(request, appURL: appURL, processesTargets: processesTargets, client: client,

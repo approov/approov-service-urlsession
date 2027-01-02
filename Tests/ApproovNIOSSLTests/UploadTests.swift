@@ -1,0 +1,404 @@
+// MIT License
+//
+// Copyright (c) 2026-present, Approov Ltd.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+// (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,
+// publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+// subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR
+// ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH
+// THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import Foundation
+import XCTest
+@testable import ApproovURLSessionPackage
+import ApproovURLSessionNIOSSL
+
+/// The delegate of one task. It gives the body streams, and keeps what the task reports.
+private final class UploadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    typealias Redirect = (inout URLRequest) -> Void
+    private let lock = NSLock()
+    private var streams: [InputStream?]
+    private let redirect: Redirect
+    private var received = Data()
+    private var reports: [[Int64]] = []
+    private var asked = 0
+    private var failure: NSError?
+    private var isDone = false
+    private var kept: ((InputStream?) -> Void)?
+
+    /// Gives these streams, one each time. After the last one, it does not answer.
+    init(streams: [InputStream?] = [], redirect: @escaping Redirect = { _ in }) {
+        self.streams = streams
+        self.redirect = redirect
+    }
+
+    var body: String { lock.withLock { String(decoding: received, as: UTF8.self) } }
+    /// The sizes of each report: the part, the parts so far, and the body.
+    var progress: [[Int64]] { lock.withLock { reports } }
+    var askedCount: Int { lock.withLock { asked } }
+    var error: NSError? { lock.withLock { failure } }
+    var code: URLError.Code? { (error as? URLError)?.code }
+    var isEnded: Bool { lock.withLock { isDone } }
+    /// Answers the question that had no stream.
+    func give(_ stream: InputStream) { lock.withLock { kept }?(stream) }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void) {
+        let next = lock.withLock { () -> InputStream?? in
+            asked += 1
+            if streams.isEmpty {
+                kept = completionHandler
+                return nil
+            }
+            return .some(streams.removeFirst())
+        }
+        if let next { completionHandler(next) }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
+                    totalBytesExpectedToSend: Int64) {
+        lock.withLock { reports.append([bytesSent, totalBytesSent, totalBytesExpectedToSend]) }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        var next = request
+        redirect(&next)
+        completionHandler(next)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) { lock.withLock { received.append(data) } }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.withLock { failure = error as NSError?; isDone = true }
+    }
+}
+
+/// The uploads of a session from makeNIOSSLSession. Most cases run also on a session from makeSession, and the results
+/// must be the same.
+final class UploadTests: NIOSSLTestCase, @unchecked Sendable {
+    private enum Kind: CaseIterable { case data, file, stream, dataTask }
+
+    // what a server got
+    private struct Received: Equatable {
+        let method: String
+        let uri: String
+        let body: String
+        let length: [String]
+        let coding: [String]
+        // the parts of the request that a signature covers
+        let covered: String
+    }
+
+    // the result of one upload
+    private struct Result: Equatable {
+        var status: Int?
+        var body = ""
+        var domain: String?
+        var code: Int?
+        var asked = 0
+        // the last report, and if the parts of each report have the correct sum
+        var progress: [Int64] = []
+        var isSumCorrect = true
+        var received: [Received] = []
+    }
+
+    private func request(_ server: Loopback, _ path: String = "/", _ method: String = "POST", timeout: TimeInterval = 20) -> URLRequest {
+        var request = server.request(path: path)
+        request.setValue(nil, forHTTPHeaderField: "Approov-Token")
+        request.httpMethod = method
+        request.timeoutInterval = timeout
+        return request
+    }
+
+    private func wait(_ name: String, _ seconds: TimeInterval = 10, line: UInt = #line, until isTrue: () -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while !isTrue() {
+            guard Date() < end else { return XCTFail("time passed: \(name)", line: line) }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+    }
+
+    // runs a case with each HTTP version, and gives a session of each kind: first the one from makeSession
+    private func each(_ respond: @escaping Respond = { _ in Answer() }, answersHead: @escaping AnswersHead = { _ in false },
+                      _ body: (Loopback, [URLSession], Bool) async throws -> Void) async throws {
+        for http2 in [false, true] {
+            let server = try await Loopback.start(respond: respond, answersHead: answersHead, http2: http2)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            let sessions = [ApproovService.makeSession(configuration: configuration), self.session(server)]
+            try await body(server, sessions, http2)
+            sessions.forEach { $0.invalidateAndCancel() }
+            try await server.server.close().get()
+        }
+    }
+
+    private func upload(_ kind: Kind, _ content: Data, _ request: URLRequest, on session: URLSession, file: URL) -> URLSessionTask {
+        var request = request
+        switch kind {
+        case .data: return session.uploadTask(with: request, from: content)
+        case .file: return session.uploadTask(with: request, fromFile: file)
+        case .stream: return session.uploadTask(withStreamedRequest: request)
+        case .dataTask:
+            request.httpBodyStream = InputStream(data: content)
+            return session.dataTask(with: request)
+        }
+    }
+
+    // sends the same upload on each session, and checks that the results are the same
+    @discardableResult
+    private func compare(_ server: Loopback, _ sessions: [URLSession], _ kind: Kind, _ content: Data, _ request: URLRequest, _ name: String,
+                         redirect: @escaping UploadDelegate.Redirect = { _ in }, line: UInt = #line) async throws -> Result {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try content.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var results: [Result] = []
+        for session in sessions {
+            let count = server.capture.requests.count
+            let task = upload(kind, content, request, on: session, file: file)
+            let delegate = UploadDelegate(streams: (0..<3).map { _ in InputStream(data: content) }, redirect: redirect)
+            task.delegate = delegate
+            task.resume()
+            await wait("the end: \(name)", 30, line: line) { delegate.isEnded }
+            var result = Result(status: (task.response as? HTTPURLResponse)?.statusCode, body: delegate.body, domain: delegate.error?.domain,
+                                code: delegate.error?.code, asked: delegate.askedCount, progress: Array((delegate.progress.last ?? []).dropFirst()))
+            var total: Int64 = 0
+            for report in delegate.progress {
+                // the count starts again when the body is sent again
+                total = report[1] == report[0] ? report[0] : total + report[0]
+                if total != report[1] { result.isSumCorrect = false }
+            }
+            result.received = try server.capture.requests.dropFirst(count).map { got in
+                try assertSigned(got.head, name, line: line)
+                XCTAssertFalse(got.head.headers.contains(name: "content-digest"), name, line: line)
+                let input = try XCTUnwrap(got.head.headers.first(name: "signature-input"), name, line: line)
+                return Received(method: got.head.method.rawValue, uri: got.head.uri, body: got.body, length: got.head.headers["content-length"],
+                                coding: got.head.headers["transfer-encoding"], covered: String(input.prefix { $0 != ")" }))
+            }
+            results.append(result)
+        }
+        // not XCTAssertEqual, which writes the bodies
+        XCTAssertTrue(results[0] == results[1], "\(name): \(results.map(describe))", line: line)
+        return results[1]
+    }
+
+    private func describe(_ result: Result) -> String {
+        let received = result.received.map { "\($0.method) \($0.uri) \($0.body.utf8.count) \($0.length) \($0.coding) \($0.covered)" }
+        return "\(result.status ?? 0) \(result.domain ?? "") \(result.code ?? 0) asked \(result.asked) \(result.progress) \(result.isSumCorrect) \(received)"
+    }
+
+    // gives some bytes, and then nothing, but does not end
+    private func stream(thatStopsAfter text: String) throws -> (InputStream, OutputStream) {
+        var input: InputStream?, output: OutputStream?
+        Stream.getBoundStreams(withBufferSize: 1 << 16, inputStream: &input, outputStream: &output)
+        let source = try XCTUnwrap(output)
+        source.open()
+        XCTAssertEqual(source.write(Array(text.utf8), maxLength: text.utf8.count), text.utf8.count)
+        return (try XCTUnwrap(input), source)
+    }
+
+    // MARK: the body
+
+    func testEachKindOfUpload() async throws {
+        try initialize()
+        try await each { server, sessions, http2 in
+            for size in [0, 11, 300_000] {
+                // the content does not repeat with the size of a part, so that parts in a wrong order are found
+                let content = Data((0..<size).map { UInt8(97 + $0 % 23) }), text = String(decoding: content, as: UTF8.self)
+                for method in ["POST", "PUT", "PATCH", "DELETE"] {
+                    for kind in Kind.allCases {
+                        let name = "\(kind) \(method) \(size) \(http2)"
+                        let result = try await compare(server, sessions, kind, content, request(server, "/", method), name)
+                        XCTAssertEqual(result.status, 200, name)
+                        XCTAssertEqual(result.body, "ok", name)
+                        let hasLength = kind == .data || kind == .file
+                        XCTAssertEqual(result.progress, size == 0 ? [] : [Int64(size), hasLength ? Int64(size) : -1], name)
+                        XCTAssertTrue(result.isSumCorrect, name)
+                        let received = try XCTUnwrap(result.received.first, name)
+                        XCTAssertTrue(received.body == text, "\(name) \(received.body.utf8.count)")
+                        XCTAssertEqual(received.length, hasLength ? [String(size)] : [], name)
+                        XCTAssertEqual(received.coding, hasLength || http2 ? [] : ["chunked"], name)
+                    }
+                }
+            }
+        }
+    }
+
+    func testTheLengthOfTheApp() async throws {
+        try initialize()
+        let content = Data("hello world".utf8)
+        try await each { server, sessions, http2 in
+            for length in [5, 20, 11] {
+                let name = "\(length) \(http2)", path = "/\(length)"
+                var request = self.request(server, path)
+                request.setValue(String(length), forHTTPHeaderField: "Content-Length")
+                let stream = InputStream(data: content), delegate = UploadDelegate(streams: [stream])
+                let task = sessions[1].uploadTask(withStreamedRequest: request)
+                task.delegate = delegate
+                task.resume()
+                await wait("the end \(name)") { delegate.isEnded }
+                XCTAssertEqual(delegate.code, length == 11 ? nil : .requestBodyStreamExhausted, name)
+                XCTAssertEqual(server.capture.requests.filter { $0.head.uri == path }.map { $0.body }, length == 11 ? ["hello world"] : [], name)
+                await wait("the stream closes \(name)") { stream.streamStatus == .closed }
+                let (data, _) = try await sessions[1].data(for: self.request(server, "/next", "GET"))
+                XCTAssertEqual(String(decoding: data, as: UTF8.self), "ok", name)
+            }
+            XCTAssertEqual(server.capture.requests.map { $0.head.uri }, ["/next", "/next", "/11", "/next"], "\(http2)")
+        }
+    }
+
+    func testAGETWithABody() async throws {
+        try initialize()
+        try await each { server, sessions, http2 in
+            for method in ["GET", "HEAD"] {
+                for kind in Kind.allCases {
+                    let name = "\(kind) \(method) \(http2)", file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try Data("body".utf8).write(to: file)
+                    defer { try? FileManager.default.removeItem(at: file) }
+                    let delegate = UploadDelegate(streams: [InputStream(data: Data("body".utf8))])
+                    let task = upload(kind, Data("body".utf8), request(server, "/", method), on: sessions[1], file: file)
+                    task.delegate = delegate
+                    task.resume()
+                    await wait("the end \(name)") { delegate.isEnded }
+                    XCTAssertEqual(delegate.code, .dataLengthExceedsMaximum, name)
+                }
+            }
+            XCTAssertEqual(server.capture.connections, 0, "\(http2)")
+        }
+    }
+
+    // MARK: redirects
+
+    func testRedirectsOfUploads() async throws {
+        try initialize()
+        let content = Data("upload body".utf8)
+        try await each({ request in
+            guard let status = Int(request.head.uri.dropFirst()) else { return Answer() }
+            return Answer(status: status, headers: [("Location", "/end")], parts: ["moved"])
+        }) { server, sessions, http2 in
+            for status in [302, 303, 307] {
+                for kind in Kind.allCases {
+                    for method in ["POST", "PUT"] {
+                        let name = "\(status) \(kind) \(method) \(http2)"
+                        let result = try await compare(server, sessions, kind, content, request(server, "/\(status)", method), name)
+                        XCTAssertEqual(result.status, 200, name)
+                        let hasBody = status == 307 || (status == 302 && method == "PUT")
+                        XCTAssertEqual(result.received.map { $0.body }, ["upload body", hasBody ? "upload body" : ""], name)
+                        XCTAssertEqual(result.received.last?.method, hasBody ? method : "GET", name)
+                    }
+                    // the delegate sends another body
+                    let name = "\(status) \(kind) \(http2)"
+                    let changed = try await compare(server, sessions, kind, content, request(server, "/\(status)"), "changed \(name)", redirect: {
+                        $0.httpMethod = "POST"
+                        $0.httpBody = Data("other".utf8)
+                    })
+                    XCTAssertEqual(changed.received.last?.body, "other", name)
+                    XCTAssertEqual(changed.received.last?.length, ["5"], name)
+                }
+            }
+        }
+    }
+
+    // MARK: streams that fail
+
+    func testThereIsNoStreamForARedirect() async throws {
+        try initialize()
+        try await each({ $0.head.uri == "/end" ? Answer() : Answer(status: 307, headers: [("Location", "/end")]) }) { server, sessions, http2 in
+            for session in sessions {
+                let delegate = UploadDelegate(streams: [InputStream(data: Data("body".utf8)), nil])
+                let task = session.uploadTask(withStreamedRequest: request(server))
+                task.delegate = delegate
+                task.resume()
+                await wait("the end \(http2)") { delegate.isEnded }
+                XCTAssertEqual(delegate.code, .requestBodyStreamExhausted, "\(http2)")
+            }
+            XCTAssertFalse(server.capture.heads.contains { $0.uri == "/end" }, "\(http2)")
+        }
+    }
+
+    func testAStreamWithAnError() async throws {
+        try initialize()
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try await each { server, sessions, http2 in
+            for session in sessions {
+                let delegate = UploadDelegate(streams: [try XCTUnwrap(InputStream(url: missing))])
+                let task = session.uploadTask(withStreamedRequest: request(server))
+                task.delegate = delegate
+                task.resume()
+                await wait("the end \(http2)") { delegate.isEnded }
+                XCTAssertEqual(delegate.error?.domain, NSPOSIXErrorDomain, "\(http2)")
+                XCTAssertEqual(delegate.error?.code, Int(ENOENT), "\(http2)")
+            }
+            XCTAssertTrue(server.capture.requests.isEmpty, "\(http2)")
+        }
+    }
+
+    func testAStreamThatStops() async throws {
+        try initialize()
+        try await each { server, sessions, http2 in
+            for end in ["timeout", "cancel"] {
+                for (index, session) in sessions.enumerated() {
+                    let name = "\(end) \(index) \(http2)"
+                    let (input, output) = try stream(thatStopsAfter: "hello world"), delegate = UploadDelegate(streams: [input])
+                    let task = session.uploadTask(withStreamedRequest: request(server, timeout: end == "timeout" ? 1 : 20))
+                    task.delegate = delegate
+                    task.resume()
+                    await wait("the first part \(name)") { !delegate.progress.isEmpty || delegate.isEnded }
+                    XCTAssertFalse(delegate.isEnded, name)
+                    if end == "cancel" { task.cancel() }
+                    await wait("the end \(name)") { delegate.isEnded }
+                    XCTAssertEqual(delegate.code, end == "cancel" ? .cancelled : .timedOut, name)
+                    if index == 1 { await wait("the stream closes \(name)") { input.streamStatus == .closed } }
+                    output.close()
+                }
+            }
+            XCTAssertTrue(server.capture.requests.isEmpty, "\(http2)")
+        }
+    }
+
+    // the time without progress does not count while the delegate has no stream yet
+    func testADelegateThatGivesTheStreamLate() async throws {
+        try initialize()
+        try await each({ $0.head.uri == "/end" ? Answer() : Answer(status: 307, headers: [("Location", "/end")]) }) { server, sessions, http2 in
+            for session in sessions {
+                let delegate = UploadDelegate(streams: [InputStream(data: Data("body".utf8))])
+                let task = session.uploadTask(withStreamedRequest: request(server, timeout: 1))
+                task.delegate = delegate
+                task.resume()
+                await wait("the second question \(http2)") { delegate.askedCount == 2 }
+                try await Task.sleep(nanoseconds: 2_500_000_000)
+                XCTAssertFalse(delegate.isEnded, "\(http2)")
+                delegate.give(InputStream(data: Data("late".utf8)))
+                await wait("the end \(http2)") { delegate.isEnded }
+                XCTAssertNil(delegate.error, "\(http2)")
+                XCTAssertEqual(server.capture.requests.last?.body, "late", "\(http2)")
+            }
+        }
+    }
+
+    // MARK: an early answer
+
+    func testAnAnswerBeforeTheUploadIsComplete() async throws {
+        try initialize()
+        try await each(answersHead: { $0.uri == "/early" }) { server, sessions, http2 in
+            let (input, output) = try stream(thatStopsAfter: "hello world"), delegate = UploadDelegate(streams: [input])
+            let task = sessions[1].uploadTask(withStreamedRequest: request(server, "/early"))
+            task.delegate = delegate
+            task.resume()
+            await wait("the end \(http2)") { delegate.isEnded }
+            XCTAssertNil(delegate.error, "\(http2)")
+            XCTAssertEqual((task.response as? HTTPURLResponse)?.statusCode, 200, "\(http2)")
+            XCTAssertEqual(delegate.body, "ok", "\(http2)")
+            await wait("the stream closes \(http2)") { input.streamStatus == .closed }
+            output.close()
+            let (data, _) = try await sessions[1].data(for: request(server, "/next", "GET"))
+            XCTAssertEqual(String(decoding: data, as: UTF8.self), "ok", "\(http2)")
+            XCTAssertEqual(server.capture.requests.map { $0.head.uri }, ["/early", "/next"], "\(http2)")
+            // only a stream of HTTP/2 can be reset alone
+            XCTAssertEqual(server.capture.requests.map { $0.connection }, http2 ? [0, 0] : [0, 1], "\(http2)")
+        }
+    }
+}
+#endif

@@ -33,6 +33,11 @@ struct ProcessingError: Error {
     let cause: Error
 }
 
+/// The error of a body stream, which the app gets.
+struct BodyError: Error {
+    let cause: Error
+}
+
 /// The HTTP versions that a session from makeNIOSSLSession offers to the server.
 public enum HTTPMode: Sendable {
     case http1, http2, negotiate
@@ -59,6 +64,10 @@ struct RequestEvents: Sendable {
     let head: @Sendable (ResponseHead) throws -> Void
     /// Gets each part of the body of the response.
     let body: @Sendable (Data) -> Void
+    /// Gets a body stream that is not open, each time the body is sent.
+    let needsBody: @Sendable (@escaping (InputStream) -> Void) -> Void
+    /// Gets the sizes of a part of the body that was sent, of the parts so far, and of the body, or -1.
+    let sent: @Sendable (Int64, Int64, Int64) -> Void
     let flow: IndependentFlow
 }
 
@@ -280,15 +289,18 @@ final class Transport: Sendable {
         guard let url = request.url, let c = URLComponents(url: url, resolvingAgainstBaseURL: true),
               c.scheme?.lowercased() == "https" else { throw TransportError.unsupportedRequest }
         let server = try Server(c)
-        guard c.user == nil, c.password == nil, request.httpBodyStream == nil, let method = request.httpMethod, Self.isToken(method),
+        guard c.user == nil, c.password == nil, let method = request.httpMethod, Self.isToken(method),
               // SwiftNIO removes the length of a TRACE request, but not its body
               !["CONNECT", "TRACE"].contains(method)
         else { throw TransportError.unsupportedRequest }
         let path = c.percentEncodedPath.isEmpty ? "/" : c.percentEncodedPath
         let target = path + (c.percentEncodedQuery.map { "?" + $0 } ?? "")
-        let body = request.httpBody ?? Data()
-        var hasLength = !["GET", "HEAD"].contains(method)
-        guard target.hasPrefix("/"), hasLength || body.isEmpty else { throw TransportError.unsupportedRequest }
+        let isStream = request.httpBodyStream != nil
+        let data = request.httpBody ?? Data()
+        let hasBody = !["GET", "HEAD"].contains(method)
+        // GET and HEAD have a length only if the app sets it, and a stream only if it is known
+        var length = hasBody && !isStream ? data.count : nil
+        guard target.hasPrefix("/"), hasBody || (data.isEmpty && !isStream) else { throw TransportError.unsupportedRequest }
         var headers = HTTPHeaders()
         let hostValue = server.hostInURL + (c.port.map { ":\($0)" } ?? "")
         headers.add(name: "Host", value: hostValue)
@@ -303,9 +315,10 @@ final class Transport: Sendable {
                 guard value == hostValue else { throw TransportError.unsupportedRequest }
                 continue
             case "content-length":
-                guard value == String(body.count) else { throw TransportError.unsupportedRequest }
-                // GET and HEAD have a length only if the app sets it
-                hasLength = true
+                guard let count = Int(value), count >= 0, String(count) == value, isStream || count == data.count else {
+                    throw TransportError.unsupportedRequest
+                }
+                length = count
                 continue
             case "te" where value != "trailers", "transfer-encoding", "upgrade", "expect", "proxy-authorization":
                 throw TransportError.unsupportedRequest
@@ -315,17 +328,24 @@ final class Transport: Sendable {
         }
         // after the message signing, which does not cover them
         for (name, value) in DefaultHeaders.current where !headers.contains(name: name) { headers.add(name: name, value: value) }
-        if hasLength { headers.add(name: "Content-Length", value: String(body.count)) }
+        if let length { headers.add(name: "Content-Length", value: String(length)) }
         let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: method), uri: target, headers: headers)
-        return Message(url: url, server: server, head: head, body: body)
+        return Message(url: url, server: server, head: head, body: isStream ? .stream(length) : .data(data))
     }
+}
+
+/// The body of a message.
+enum MessageBody: Sendable {
+    case data(Data)
+    /// A stream of the app, with its length if that is known.
+    case stream(Int?)
 }
 
 struct Message: Sendable {
     let url: URL
     let server: Server
     let head: HTTPRequestHead
-    let body: Data
+    let body: MessageBody
 }
 
 /// One request, from the call of the app to its result. Everything here runs on the event loop.
@@ -346,6 +366,11 @@ final class RequestOperation: @unchecked Sendable {
     private(set) var finished = false
     /// The app does not want more of the response now.
     private(set) var isSuspended = false
+    /// The body stream that is sent now.
+    private var body: BodyStream?
+    // counts how many times the app was asked for a stream
+    private var bodyCount = 0
+    private var isWaitingForBody = false
 
     weak var pool: ConnectionPool?
     /// The connection that opens for this request.
@@ -394,13 +419,41 @@ final class RequestOperation: @unchecked Sendable {
         connection?.setReads(!isSuspended, for: self)
     }
 
+    /// Asks the app for a body stream. The time does not count until the app gives it, as for any URLSession.
+    func openBody(_ completion: @escaping (BodyStream) -> Void) {
+        let loop = result.futureResult.eventLoop, completion = NIOLoopBound(completion, eventLoop: loop)
+        // a request that is sent again can have an old one
+        body?.close()
+        body = nil
+        bodyCount += 1
+        let number = bodyCount
+        isWaitingForBody = true
+        progress()
+        events?.needsBody { stream in
+            let body = BodyStream(stream)
+            loop.execute {
+                guard !self.finished, self.bodyCount == number, self.body == nil else { return body.close() }
+                self.body = body
+                self.isWaitingForBody = false
+                self.progress()
+                completion.value(body)
+            }
+        }
+    }
+
+    /// A part of the body was sent.
+    func sent(_ count: Int, total: Int, of length: Int?) {
+        progress()
+        events?.sent(Int64(count), Int64(total), Int64(length ?? -1))
+    }
+
     /// Starts the time without progress again.
     func progress() { startTimer(timeout) }
 
     private func startTimer(_ time: TimeAmount) {
         progressTimer?.cancel()
         deadline = .now() + time
-        progressTimer = finished || isSuspended ? nil : timer(time)
+        progressTimer = finished || isSuspended || isWaitingForBody ? nil : timer(time)
     }
 
     /// Runs the processing on another thread, whose time is not time without progress. Then calls back on the event loop,
@@ -429,6 +482,8 @@ final class RequestOperation: @unchecked Sendable {
         // these refer to the app side of the request, which refers to this object
         events?.flow.end()
         events = nil
+        body?.close()
+        body = nil
         result.completeWith(outcome)
         pool?.remove(self)
         connection?.abandon(self)

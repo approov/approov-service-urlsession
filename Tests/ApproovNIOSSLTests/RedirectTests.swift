@@ -434,7 +434,8 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
         let route = IndependentRoute(resourceTimeout: 1, transport: transport)
         let request = URLRequest(url: try XCTUnwrap(URL(string: "https://a.test/")))
         do {
-            let client = IndependentClient(response: { _ in XCTFail("the client got a redirect") }, data: { _ in }, flow: IndependentFlow())
+            let client = IndependentClient(response: { _ in XCTFail("the client got a redirect") }, data: { _ in },
+                                           needsBody: { _ in }, sent: { _, _, _ in }, flow: IndependentFlow())
             try await route.execute(request, appURL: request.url, client: client, process: { request, _ in request }, redirect: { _, next, _ in next })
             XCTFail("the redirects have no limit")
         } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }

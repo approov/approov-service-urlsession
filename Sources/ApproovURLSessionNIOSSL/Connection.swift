@@ -241,11 +241,17 @@ final class Connection: @unchecked Sendable {
         operation.finish(.success(()))
         if isHTTP1 {
             idleTimeout = min(pool?.idleTimeout ?? 0, Self.keepAliveTime(head.headers) ?? .infinity)
-            guard Self.canKeep(head), idleTimeout > 0 else { return close() }
+            // the server does not need the rest of the body, and the next request cannot come after a part of one
+            guard Self.canKeep(head), idleTimeout > 0, reader.isEndSent else { return close() }
             isSettling = true
             // the server can answer early, and then not read the rest of the request
             startIdleTimer()
         } else {
+            if !reader.isWritten {
+                // the server does not need the rest of the body; this has no effect if the stream is already closed
+                let stream = reader.stream
+                loop.execute { stream?.close(promise: nil) }
+            }
             rest()
             pool?.serve()
         }
@@ -450,6 +456,8 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
     private(set) var stream: Channel?
     /// The request that is sent last, which can end before it is written.
     private var sent: RequestOperation?
+    /// The end of the request is given to the channel, which can still have to write it.
+    private(set) var isEndSent = false
     private(set) var isWritten = false
     private var head: HTTPResponseHead?
 
@@ -458,6 +466,7 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
     func start(_ operation: RequestOperation) {
         self.operation = operation
         sent = operation
+        isEndSent = false
         isWritten = false
         head = nil
     }
@@ -465,16 +474,76 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
     func write(to channel: Channel) {
         guard let operation, let message = operation.message else { return }
         if !connection.isHTTP1 { stream = channel }
-        channel.write(HTTPClientRequestPart.head(message.head), promise: nil)
-        // in parts, so that a slow upload shows progress
-        var body = message.body[...]
-        while !body.isEmpty {
-            let part = ByteBuffer(bytes: body.prefix(1 << 16))
-            body = body.dropFirst(1 << 16)
-            let written = channel.eventLoop.makePromise(of: Void.self)
-            written.futureResult.whenSuccess { operation.progress() }
-            channel.write(HTTPClientRequestPart.body(.byteBuffer(part)), promise: written)
+        switch message.body {
+        case .data(let data):
+            channel.write(HTTPClientRequestPart.head(message.head), promise: nil)
+            send(data, from: 0, for: operation, to: channel)
+        case .stream(let length):
+            operation.openBody { body in
+                guard self.operation === operation else { return }
+                var head = message.head
+                // SwiftNIO does not add this for each method
+                if length == nil, self.connection.isHTTP1 { head.headers.add(name: "Transfer-Encoding", value: "chunked") }
+                channel.writeAndFlush(HTTPClientRequestPart.head(head), promise: nil)
+                self.send(body, sent: 0, of: length, for: operation, to: channel)
+            }
         }
+    }
+
+    // sends the rest of a body in memory
+    private func send(_ data: Data, from start: Int, for operation: RequestOperation, to channel: Channel) {
+        let part = data.dropFirst(start).prefix(BodyStream.partSize), total = start + part.count
+        if !part.isEmpty {
+            send(part, total: total, of: data.count, for: operation, to: channel) {
+                if total < data.count { self.send(data, from: total, for: operation, to: channel) }
+            }
+        }
+        // the end goes out with the last part
+        if total == data.count { sendEnd(for: operation, to: channel) } else { channel.flush() }
+    }
+
+    // sends the rest of a stream, and reads each part when the one before it is written
+    private func send(_ body: BodyStream, sent: Int, of length: Int?, for operation: RequestOperation, to channel: Channel) {
+        body.read { result in
+            channel.eventLoop.execute {
+                guard self.operation === operation else { return }
+                switch result {
+                case .success(let part?):
+                    let total = sent + part.count
+                    // more bytes than the length would become the start of the next request
+                    guard total <= length ?? .max else { return operation.finish(.failure(URLError(.requestBodyStreamExhausted))) }
+                    self.send(part, total: total, of: length, for: operation, to: channel) {
+                        self.send(body, sent: total, of: length, for: operation, to: channel)
+                    }
+                    channel.flush()
+                case .success(nil):
+                    guard sent == length ?? sent else { return operation.finish(.failure(URLError(.requestBodyStreamExhausted))) }
+                    self.sendEnd(for: operation, to: channel)
+                case .failure(let error):
+                    operation.finish(.failure(BodyError(cause: error)))
+                }
+            }
+        }
+    }
+
+    // writes one part without a flush, and continues when it is written
+    private func send(_ part: Data, total: Int, of length: Int?, for operation: RequestOperation, to channel: Channel,
+                      then next: @escaping @Sendable () -> Void) {
+        let written = channel.eventLoop.makePromise(of: Void.self)
+        written.futureResult.whenComplete { result in
+            switch result {
+            case .success:
+                guard self.operation === operation else { return }
+                operation.sent(part.count, total: total, of: length)
+                next()
+            case .failure(let error): self.fail(operation, error)
+            }
+        }
+        channel.write(HTTPClientRequestPart.body(.byteBuffer(ByteBuffer(bytes: part))), promise: written)
+    }
+
+    private func sendEnd(for operation: RequestOperation, to channel: Channel) {
+        isEndSent = true
         channel.writeAndFlush(HTTPClientRequestPart.end(nil)).whenComplete { result in
             switch result {
             case .success:
