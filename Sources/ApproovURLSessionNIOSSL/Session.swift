@@ -36,7 +36,9 @@ extension ApproovService {
      * - It has no cookies, no cache, no proxy, no HTTP authentication and no delegate of the session. A delegate of a task
      *   can follow, change or stop a redirect.
      * - It asks for a response without compression, unless the app sets Accept-Encoding. It does not decompress a response.
-     * - Header values must be ASCII. A request that sets a header of the connection, such as Host, fails.
+     * - Header values must be ASCII. A request fails if it sets Expect, Upgrade, Proxy-Authorization or Transfer-Encoding,
+     *   a TE that is not trailers, or a Host that is not the one of its URL. The session manages its connections, so it
+     *   does not send Connection, Keep-Alive and Proxy-Connection.
      * - It does not add a Content-Type to a POST request that does not have one.
      * - A response that is not correct HTTP fails.
      *

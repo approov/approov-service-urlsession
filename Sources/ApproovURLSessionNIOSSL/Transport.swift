@@ -282,20 +282,28 @@ final class Transport: Sendable {
         var hasLength = !["GET", "HEAD"].contains(method)
         guard target.hasPrefix("/"), hasLength || body.isEmpty else { throw TransportError.unsupportedRequest }
         var headers = HTTPHeaders()
-        headers.add(name: "Host", value: server.hostInURL + (c.port.map { ":\($0)" } ?? ""))
-        let reserved = ["host", "connection", "transfer-encoding", "upgrade", "expect",
-                        "proxy-authorization", "proxy-connection", "te", "trailer", "keep-alive"]
+        let hostValue = server.hostInURL + (c.port.map { ":\($0)" } ?? "")
+        headers.add(name: "Host", value: hostValue)
         for (name, value) in request.allHTTPHeaderFields ?? [:] {
-            guard !reserved.contains(name.lowercased()), Self.isToken(name),
-                  value.utf8.allSatisfy({ (32...126).contains($0) })
-            else { throw TransportError.unsupportedRequest }
-            if name.lowercased() == "content-length" {
+            guard Self.isToken(name), value.utf8.allSatisfy({ (32...126).contains($0) || $0 == 9 }) else { throw TransportError.unsupportedRequest }
+            switch name.lowercased() {
+            case "connection", "keep-alive", "proxy-connection":
+                // the session manages its connections
+                continue
+            case "host":
+                // the signatures cover the host of the URL
+                guard value == hostValue else { throw TransportError.unsupportedRequest }
+                continue
+            case "content-length":
                 guard value == String(body.count) else { throw TransportError.unsupportedRequest }
                 // GET and HEAD have a length only if the app sets it
                 hasLength = true
                 continue
+            case "te" where value != "trailers", "transfer-encoding", "upgrade", "expect", "proxy-authorization":
+                throw TransportError.unsupportedRequest
+            default:
+                headers.add(name: name, value: value)
             }
-            headers.add(name: name, value: value)
         }
         // after the message signing, which does not cover them
         for (name, value) in DefaultHeaders.current where !headers.contains(name: name) { headers.add(name: name, value: value) }

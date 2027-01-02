@@ -350,6 +350,41 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    func testTheHeadersOfTheConnection() async throws {
+        try initialize()
+        for http2 in [false, true] {
+            for (name, value) in [("Connection", "keep-alive"), ("Keep-Alive", "timeout=5"), ("Proxy-Connection", "keep-alive"), ("Host", nil),
+                                  ("TE", "trailers"), ("Trailer", "X-Sum"), ("X-Own", "a\tb")] as [(String, String?)] {
+                let both = try await results(http2: http2, change: { request in
+                    // the value that the session sends
+                    let host = "localhost:\(request.url?.port ?? 0)"
+                    request.setValue(value ?? host, forHTTPHeaderField: name)
+                })
+                for (session, result) in both {
+                    XCTAssertEqual(result.status, 200, "\(name) \(session) \(http2) \(String(describing: result.code))")
+                    let head = try XCTUnwrap(result.request, name).head
+                    XCTAssertEqual(head.headers["host"].count, 1, "\(name) \(session) \(http2)")
+                    try assertSigned(head, "\(name) \(session) \(http2)")
+                }
+                let key = name.lowercased()
+                if ["te", "trailer", "x-own"].contains(key) {
+                    XCTAssertEqual(both[1].result.headers[key], value, "\(name) \(http2)")
+                    XCTAssertEqual(both[1].result.headers[key], both[0].result.headers[key], "\(name) \(http2)")
+                } else if key != "host" {
+                    // the session does not send the header of the app
+                    XCTAssertNil(both[1].result.headers[key], "\(name) \(http2)")
+                }
+            }
+            // URLSession sends these, but the signatures would not be valid or the session does not support them
+            for (name, value) in [("Host", "other.test"), ("TE", "gzip"), ("Expect", "100-continue"), ("Upgrade", "h2c"),
+                                  ("Proxy-Authorization", "own"), ("X-Own", "\u{E9}")] {
+                let result = try await results(http2: http2, change: { $0.setValue(value, forHTTPHeaderField: name) })[1].result
+                XCTAssertEqual(result.code, .unsupportedURL, "\(name) \(http2)")
+                XCTAssertEqual(result.byteCount, 0, "\(name) \(http2)")
+            }
+        }
+    }
+
     func testAnInformationalResponse() async throws {
         try initialize()
         for http2 in [false, true] {

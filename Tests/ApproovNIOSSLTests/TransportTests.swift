@@ -191,6 +191,28 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try client.makeMessage(request))
     }
 
+    func testTheHeadersOfTheConnection() throws {
+        let client = try Transport(check: IndependentCheck(accepts: { _, _, _ in true }, generation: { 0 }))
+        func sent(_ name: String, _ value: String, _ url: String = "https://localhost:8443/") throws -> [String] {
+            var request = URLRequest(url: URL(string: url)!)
+            request.setValue(value, forHTTPHeaderField: name)
+            return try client.makeMessage(request).head.headers[name]
+        }
+        for (name, value) in [("Connection", "close"), ("Keep-Alive", "timeout=5"), ("Proxy-Connection", "keep-alive")] {
+            XCTAssertEqual(try sent(name, value), [], name)
+        }
+        for (name, value) in [("Host", "localhost:8443"), ("TE", "trailers"), ("Trailer", "X-Sum"), ("X-Own", "a\tb")] {
+            XCTAssertEqual(try sent(name, value), [value], name)
+        }
+        XCTAssertEqual(try sent("Host", "localhost", "https://localhost/"), ["localhost"])
+        XCTAssertEqual(try sent("Host", "[::1]", "https://[::1]/"), ["[::1]"])
+        for (name, value) in [("Host", "localhost"), ("Host", "other.test:8443"), ("TE", "gzip"), ("TE", "trailers, gzip"), ("Expect", "100-continue"),
+                              ("Upgrade", "h2c"), ("Proxy-Authorization", "own"), ("Transfer-Encoding", "chunked"), ("X-Own", "\u{E9}"),
+                              ("X-Own", "a\u{1}b")] {
+            XCTAssertThrowsError(try sent(name, value), "\(name) \(value)")
+        }
+    }
+
     func testTheMethodOfAMessage() throws {
         let client = try Transport(check: IndependentCheck(accepts: { _, _, _ in true }, generation: { 0 }))
         func request(_ method: String, _ body: String?) -> URLRequest {
