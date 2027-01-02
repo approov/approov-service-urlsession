@@ -258,7 +258,7 @@ extension IndependentRoute {
 private final class HeldRedirect: @unchecked Sendable {
     private let app: IndependentClient
     private let lock = NSLock()
-    // the redirect response, and the part of its body that came before the transfer stopped
+    // the redirect response, and the parts of its body that the client of the app does not have yet
     private var response: HTTPURLResponse?
     private var data = Data()
     // the client of the app gets the response and the rest of its body
@@ -289,8 +289,12 @@ private final class HeldRedirect: @unchecked Sendable {
             lock.unlock()
             return app.data(part)
         }
+        // not from the data, because a part can be empty
+        let isFirst = !isDecidable
         data.append(part)
         lock.unlock()
+        // the route can already continue the transfer when a later part comes, and nothing continues it a second time
+        guard isFirst else { return }
         // before the report, because the route can continue the transfer after it
         app.flow.set(isSuspended: true)
         report()

@@ -67,6 +67,58 @@ private final class SlowRedirects: IndependentTransport, @unchecked Sendable {
     func end() {}
 }
 
+// gives a redirect with a body in three parts: the second one comes while the flow continues the transfer
+private final class PartDuringDecision: IndependentTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [Bool] = []
+    private var isSecondGiven = false
+    var states: [Bool] { lock.withLock { all } }
+
+    func send(_ request: URLRequest, limit: TimeInterval, client: IndependentClient, process: @escaping IndependentProcessing) async throws {
+        client.flow.start { isSuspended in
+            let isFirstContinue = self.lock.withLock {
+                let isFirst = !isSuspended && !self.all.contains(false)
+                self.all.append(isSuspended)
+                return isFirst
+            }
+            guard isFirstContinue else { return }
+            Thread.detachNewThread {
+                client.data(Data("second,".utf8))
+                self.lock.withLock { self.isSecondGiven = true }
+            }
+            // holds this call of the flow, so that the second part comes before the client gets the response
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        defer { client.flow.end() }
+        client.response(HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: nil, headerFields: ["Location": "/next"])!)
+        client.data(Data("first,".utf8))
+        // the wait has a limit, so that a failure does not stop the test
+        for _ in 0..<1000 where !lock.withLock({ isSecondGiven }) { try await Task.sleep(nanoseconds: 5_000_000) }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        client.data(Data("third".utf8))
+    }
+    func end() {}
+}
+
+// what the client of a route gets
+private final class Collected: @unchecked Sendable {
+    private let lock = NSLock()
+    private var code: Int?
+    private var all = Data()
+    private var isEarly = false
+    var status: Int? { lock.withLock { code } }
+    var body: String { lock.withLock { String(decoding: all, as: UTF8.self) } }
+    var hasDataBeforeResponse: Bool { lock.withLock { isEarly } }
+
+    func response(_ response: HTTPURLResponse) { lock.withLock { code = response.statusCode } }
+    func data(_ part: Data) {
+        lock.withLock {
+            if code == nil { isEarly = true }
+            all.append(part)
+        }
+    }
+}
+
 /// The redirects of a session from makeNIOSSLSession. Most cases run also on a session from makeSession, and the results
 /// must be the same.
 final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
@@ -479,7 +531,8 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
             return Answer(status: 302, headers: [("Location", "/end"), ("Content-Type", "application/octet-stream")], size: size)
         }) { servers, sessions, http2 in
             for (index, session) in sessions.enumerated() {
-                for isFollowed in [true, false] {
+                // URLSession does not complete a large body of a redirect that the delegate stops, so the first session only follows
+                for isFollowed in index == 0 ? [true] : [true, false] {
                     let name = "session \(index) followed \(isFollowed) \(http2)"
                     let capture = servers[0].capture, before = capture.sentCount, isStopped = Flag()
                     let slow = RedirectDelegate { request, answer in
@@ -498,6 +551,20 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
                 }
             }
         }
+    }
+
+    func testAPartThatComesDuringTheDecision() async throws {
+        let transport = PartDuringDecision(), collected = Collected()
+        let route = IndependentRoute(resourceTimeout: 10, transport: transport)
+        let request = URLRequest(url: try XCTUnwrap(URL(string: "https://a.test/")))
+        let client = IndependentClient(response: { collected.response($0) }, data: { collected.data($0) },
+                                       needsBody: { _ in }, sent: { _, _, _ in }, flow: IndependentFlow())
+        try await route.execute(request, appURL: request.url, client: client, process: { request, _ in request }, redirect: { _, _, _ in nil })
+        XCTAssertEqual(collected.status, 302)
+        XCTAssertFalse(collected.hasDataBeforeResponse, "the data came before the response")
+        XCTAssertEqual(collected.body, "first,second,third")
+        XCTAssertEqual(transport.states.first, true, "the transfer did not stop")
+        XCTAssertEqual(transport.states.last, false, "the transfer did not continue")
     }
 
     // MARK: the time
