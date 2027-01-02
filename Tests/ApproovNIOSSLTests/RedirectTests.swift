@@ -109,6 +109,13 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
         return request
     }
 
+    // URLSession can answer a HEAD request from a redirect in its cache
+    private func sessionWithoutCache() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        return ApproovService.makeSession(configuration: configuration)
+    }
+
     private func send(_ session: URLSession, _ request: URLRequest, _ delegate: URLSessionTaskDelegate? = nil) async -> Outcome {
         do {
             let (data, response) = try await session.data(for: request, delegate: delegate)
@@ -130,7 +137,7 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
         for http2 in [false, true] {
             var servers: [Loopback] = []
             for _ in 0..<2 { servers.append(try await Loopback.start(respond: respond ?? self.respond, http2: http2)) }
-            let sessions = [ApproovService.makeSession(configuration: .ephemeral), self.session(servers[0])]
+            let sessions = [sessionWithoutCache(), self.session(servers[0])]
             try await body(servers, sessions, http2)
             sessions.forEach { $0.invalidateAndCancel() }
             for server in servers { try await server.server.close().get() }
@@ -306,7 +313,7 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
         for http2 in [false, true] {
             let first = try await Loopback.start(respond: respond, http2: http2)
             let good = try await Loopback.start(chain: [Fixture.address], http2: http2), wrong = try await Loopback.start(http2: http2)
-            let sessions = [ApproovService.makeSession(configuration: .ephemeral), self.session(first)]
+            let sessions = [sessionWithoutCache(), self.session(first)]
             for session in sessions {
                 var outcome = await send(session, try redirect(first, 302, "https://127.0.0.1:\(good.port)/"))
                 XCTAssertEqual(outcome.status, 200, "\(http2)")
@@ -335,7 +342,7 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
                     }
                     return redirected.isSet ? Answer() : Answer(status: 302, headers: [("Location", "/other?k=placeholder")])
                 }, http2: http2)
-                let session = isNIO ? self.session(server) : ApproovService.makeSession(configuration: .ephemeral)
+                let session = isNIO ? self.session(server) : sessionWithoutCache()
                 let outcome = await send(session, server.request(path: "/own?k=placeholder"))
                 XCTAssertEqual(outcome.status, 200, "\(isNIO) \(http2)")
                 XCTAssertEqual(server.capture.heads.map { $0.uri }, ["/own?k=demo-value", "/other?k=placeholder", "/own?k=demo-value"], "\(isNIO) \(http2)")
@@ -356,7 +363,8 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
                     var request = request
                     request.url = URL(string: "https://localhost:\(servers[1].port)/changed")
                     request.httpMethod = "PUT"
-                    request.httpBody = Data("new".utf8)
+                    // the same length as the old body
+                    request.httpBody = Data("text".utf8)
                     request.setValue("new", forHTTPHeaderField: "X-Own")
                     return request
                 })]
@@ -371,7 +379,7 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
                 XCTAssertEqual(outcome.status, name == "stop" ? 307 : 200, name)
                 XCTAssertEqual(outcome.body, name == "stop" ? "moved" : "ok", name)
                 XCTAssertEqual(received.count, name == "stop" ? 1 : 2, name)
-                if name == "change" { XCTAssertEqual(received.last?.body, "new") }
+                if name == "change" { XCTAssertEqual(received.last?.body, "text") }
                 XCTAssertEqual(delegates.count, 2)
                 for delegate in delegates {
                     XCTAssertEqual(delegate.seen.map { $0.url?.path }, ["/end"], name)

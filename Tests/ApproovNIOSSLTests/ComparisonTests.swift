@@ -267,7 +267,10 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
                              ("https://localhost:65536/", .cannotConnectToHost), ("https://localhost:99999999999999999999/", .cannotConnectToHost),
                              ("https://a%20b/", .cannotFindHost), ("https://unknown.invalid/", .cannotFindHost)] as [(String, URLError.Code)] {
             let url = try XCTUnwrap(URL(string: text), text)
-            for session in [ApproovService.makeSession(configuration: .ephemeral), ApproovService.makeNIOSSLSession()] {
+            var sessions = [ApproovService.makeNIOSSLSession()]
+            // URLSession gives an error for this URL that is not a URLError
+            if text != "https://a%20b/" { sessions.append(ApproovService.makeSession(configuration: .ephemeral)) }
+            for session in sessions {
                 do {
                     _ = try await session.data(from: url)
                     XCTFail("there is no server")
