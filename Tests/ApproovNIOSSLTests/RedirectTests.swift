@@ -403,6 +403,28 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
             let outcome = await send(sessions[1], try redirect(servers[0], 302, "/end"), late)
             XCTAssertEqual(outcome.status, 200, "\(http2)")
             XCTAssertEqual(servers[0].capture.heads.count, 2)
+            // the delegate gives two streams, for a data task and for an upload of data
+            for isUpload in [false, true] {
+                let twice = RedirectDelegate { request, answer in
+                    for body in ["first", "second"] {
+                        var request = request
+                        request.httpMethod = "PUT"
+                        request.httpBodyStream = InputStream(data: Data(body.utf8))
+                        request.setValue(String(body.utf8.count), forHTTPHeaderField: "Content-Length")
+                        answer(request)
+                    }
+                }
+                let name = "upload \(isUpload) \(http2)", count = servers[0].capture.heads.count
+                if isUpload {
+                    let request = try redirect(servers[0], 307, "/end", method: "POST")
+                    let (_, response) = try await sessions[1].upload(for: request, from: Data("body".utf8), delegate: twice)
+                    XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, name)
+                } else {
+                    let outcome = await send(sessions[1], try redirect(servers[0], 302, "/end"), twice)
+                    XCTAssertEqual(outcome.status, 200, name)
+                }
+                XCTAssertEqual(servers[0].capture.requests.dropFirst(count).map { $0.body }, [isUpload ? "body" : "", "first"], name)
+            }
         }
     }
 

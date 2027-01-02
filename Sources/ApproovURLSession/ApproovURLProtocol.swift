@@ -45,13 +45,15 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
     private var appURL: URL?
     // the header names that the package set on the request of a download from resume data, or nil for any other task
     private var resumedHeaderNames: [String]?
-    // For an upload of data or a file, a request that is never sent. Its body stream is the source of a new one when
-    // URLSession must send the body again.
-    private var bodySource: NSURLRequest?
 
     // guards the state below
     private let lock = NSLock()
-    // for an upload of a stream, the stream that the outer session already got from the app
+    // For an upload of data or a file, a request that is never sent. Its body stream is the source of a new one when
+    // URLSession must send the body again.
+    private var bodySource: NSURLRequest?
+    // the Content-Length of the body from that source
+    private var bodyLength: String?
+    // a stream that the app already gave: to the outer session for an upload of a stream, or for the target of a redirect
     private var firstStream: InputStream?
     private var isStopped = false
     private var exchange: ApproovExchange?
@@ -133,11 +135,8 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
                     return
                 }
                 #endif
-                var finished = try self.process(request, substitutesQuery: true)
-                if self.bodySource != nil {
-                    // without a length, URLSession sends the body of the stream in chunks
-                    finished.setValue(self.request.value(forHTTPHeaderField: "Content-Length"), forHTTPHeaderField: "Content-Length")
-                }
+                // without a length, URLSession sends the body of the stream in chunks
+                let finished = self.addingBodyLength(to: try self.process(request, substitutesQuery: true))
                 self.send(finished, priority: appTask.priority)
             } catch {
                 self.fail(with: error)
@@ -181,13 +180,14 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
         } else {
             // only a body from data or a file has a length that URLSession adds
             if request.httpBodyStream != nil, task is URLSessionUploadTask {
+                lock.lock()
                 if hasLength && !isLengthOfApp {
                     bodySource = (self.request as NSURLRequest).copy() as? NSURLRequest
+                    bodyLength = self.request.value(forHTTPHeaderField: "Content-Length")
                 } else {
-                    lock.lock()
                     firstStream = request.httpBodyStream
-                    lock.unlock()
                 }
+                lock.unlock()
             }
         }
         if task is URLSessionDownloadTask, request.value(forHTTPHeaderField: "Range") != nil,
@@ -199,6 +199,19 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
             request = isSavedByThisVersion ? request : ApproovService.strippingResumedRequest(request)
         }
         appURL = ApproovService.stripProtection(request).url
+        return request
+    }
+
+    // adds the length of a body from data or a file, which the signatures do not cover
+    private func addingBodyLength(to request: URLRequest) -> URLRequest {
+        lock.lock()
+        let length = bodyLength
+        lock.unlock()
+        guard let length, request.httpBodyStream != nil else {
+            return request
+        }
+        var request = request
+        request.setValue(length, forHTTPHeaderField: "Content-Length")
         return request
     }
 
@@ -252,13 +265,26 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
         exchange = IndependentExchange(route: route, request: request, appURL: appURL, processesTargets: resumedHeaderNames == nil,
                                        process: { [weak self] request, isAppURL in
             guard let self else { throw URLError(.cancelled) }
-            var finished = try self.process(request, substitutesQuery: isAppURL)
-            if self.bodySource != nil, finished.httpBodyStream != nil {
-                // the length of data or a file, which the signatures do not cover
-                finished.setValue(self.request.value(forHTTPHeaderField: "Content-Length"), forHTTPHeaderField: "Content-Length")
-            }
-            return finished
+            return self.addingBodyLength(to: try self.process(request, substitutesQuery: isAppURL))
         }, handler: self)
+    }
+
+    // Keeps the body of the request for the target of a redirect, which the delegate can change. Gets the request to send.
+    private func keepBody(of request: URLRequest) -> URLRequest {
+        lock.lock()
+        defer { lock.unlock() }
+        guard bodySource != nil else {
+            // a stream that is open, or was, cannot be sent again
+            if let stream = request.httpBodyStream, stream.streamStatus == .notOpen {
+                firstStream = stream
+            }
+            return request
+        }
+        var request = request
+        bodyLength = request.value(forHTTPHeaderField: "Content-Length")
+        request.setValue(nil, forHTTPHeaderField: "Content-Length")
+        bodySource = (request as NSURLRequest).copy() as? NSURLRequest
+        return request
     }
     #endif
 
@@ -361,19 +387,34 @@ extension ApproovURLProtocol: ApproovExchangeHandler {
             followUp = ApproovService.redirectRequest(request, record: record, sessionConfig: context?.configuration,
                                                       isUpload: appTask is URLSessionUploadTask)
         }
+        #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
+        // the delegate of a URLSession also gets the length
+        let target = context?.independent == nil ? followUp : addingBodyLength(to: followUp)
+        // the lock guards this
+        var isAnswered = false
+        #else
+        let target = followUp
+        #endif
         let decided: (URLRequest?) -> Void = { next in
+            #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
+            if self.context?.independent != nil {
+                // a second answer must not change the body
+                self.lock.lock()
+                let isFirst = !isAnswered
+                isAnswered = true
+                self.lock.unlock()
+                if isFirst {
+                    // the route processes the request when it has a connection
+                    answer(next.map(self.keepBody))
+                }
+                return
+            }
+            #endif
             // the target of a resumed download gets no protection
             guard let next, self.resumedHeaderNames == nil else {
                 answer(next)
                 return
             }
-            #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
-            if self.context?.independent != nil {
-                // the route processes the request when it has a connection
-                answer(next)
-                return
-            }
-            #endif
             // the server writes the URL of a target, so its values are looked up as secure strings only if it is
             // the URL that the app wrote
             let substitutesQuery = self.appURL != nil && next.url?.absoluteString == self.appURL?.absoluteString
@@ -391,8 +432,8 @@ extension ApproovURLProtocol: ApproovExchangeHandler {
         }
         let selector = #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:))
         withDelegate(for: selector, { session, task, delegate in
-            delegate.urlSession?(session, task: task, willPerformHTTPRedirection: response, newRequest: followUp, completionHandler: decided)
-        }, otherwise: { decided(followUp) })
+            delegate.urlSession?(session, task: task, willPerformHTTPRedirection: response, newRequest: target, completionHandler: decided)
+        }, otherwise: { decided(target) })
     }
 
     func exchangeChallenged(_ challenge: URLAuthenticationChallenge,
@@ -408,8 +449,11 @@ extension ApproovURLProtocol: ApproovExchangeHandler {
 
     func exchangeNeedsNewBody(answer: @escaping (InputStream?) -> Void) {
         // A copy of a request has its own copy of a stream that is not open. URLSession stops the app if it gets a
-        // stream that is open, or was, so this is checked.
-        if let stream = (bodySource?.copy() as? NSURLRequest)?.httpBodyStream, stream.streamStatus == .notOpen {
+        // stream that is open, or was, so this is checked. A stream of the app has no copies, and is used only once.
+        lock.lock()
+        let source = bodySource
+        lock.unlock()
+        if let stream = (source?.copy() as? NSURLRequest)?.httpBodyStream, stream.streamStatus == .notOpen {
             answer(stream)
             return
         }

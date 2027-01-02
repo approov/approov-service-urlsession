@@ -346,6 +346,56 @@ final class UploadTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    func testADelegateThatGivesAStreamToARedirect() async throws {
+        try initialize()
+        let content = Data("upload body".utf8)
+        try await each({ request in
+            guard let status = Int(request.head.uri.dropFirst()) else { return Answer() }
+            return Answer(status: status, headers: [("Location", "/end")], parts: ["moved"])
+        }) { server, sessions, http2 in
+            for status in [303, 307] {
+                for kind in Kind.allCases {
+                    let name = "\(status) \(kind) \(http2)"
+                    let result = try await compare(server, sessions, kind, content, request(server, "/\(status)"), name,
+                                                   isRedirected: true, isChanged: true, redirect: {
+                        $0.httpMethod = "PUT"
+                        $0.httpBodyStream = InputStream(data: Data("other".utf8))
+                        $0.setValue("5", forHTTPHeaderField: "Content-Length")
+                    })
+                    XCTAssertEqual(result.status, 200, name)
+                    XCTAssertEqual(result.received.map { $0.body }, ["upload body", "other"], name)
+                    XCTAssertEqual(result.received.last?.method, "PUT", name)
+                    XCTAssertEqual(result.received.last?.length, ["5"], name)
+                    // only the first stream of an upload of a stream
+                    XCTAssertEqual(result.asked, kind == .stream ? 1 : 0, name)
+                }
+            }
+        }
+    }
+
+    // URLSession sends a part of the stream with HTTP/1.1, so this case has no comparison
+    func testADelegateThatGivesAStreamWithAnotherLength() async throws {
+        try initialize()
+        let content = Data("upload body".utf8), file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try content.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await each({ $0.head.uri == "/307" ? Answer(status: 307, headers: [("Location", "/end")]) : Answer() }) { server, sessions, http2 in
+            for kind in [Kind.data, .file] {
+                for other in ["short", "a longer body"] {
+                    let name = "\(kind) \(other) \(http2)"
+                    let delegate = UploadDelegate(redirect: { $0.httpBodyStream = InputStream(data: Data(other.utf8)) })
+                    let task = upload(kind, content, request(server, "/307"), on: sessions[1], file: file)
+                    task.delegate = delegate
+                    task.resume()
+                    await wait("the end \(name)") { delegate.isEnded }
+                    XCTAssertEqual(delegate.code, .requestBodyStreamExhausted, name)
+                    XCTAssertEqual(delegate.askedCount, 0, name)
+                }
+            }
+            XCTAssertFalse(server.capture.heads.contains { $0.uri == "/end" }, "\(http2)")
+        }
+    }
+
     // MARK: streams that fail
 
     func testThereIsNoStreamForARedirect() async throws {
