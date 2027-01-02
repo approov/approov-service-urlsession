@@ -77,27 +77,89 @@ extension NetworkLimits {
     }
 }
 
-/// Sends the requests of one session to one host.
-final class Transport: Sendable {
+/// The host and port of a server.
+struct Server: Hashable, Sendable {
+    /// The host in lowercase. An IPv6 address has no brackets.
     let host: String
     let port: Int
-    let loop: EventLoop
-    /// The connections for each set of limits, by its raw value. A request uses only those of its own limits.
-    let pools: [ConnectionPool]
 
-    init(host: String, port: Int = 443, mode: HTTPMode = .http1,
-         idleTimeout: TimeInterval = 30, clock: @escaping @Sendable () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) },
-         check: IndependentCheck) throws {
-        let dns = host.lowercased()
-        let labels = dns.split(separator: ".", omittingEmptySubsequences: false)
-        guard dns.utf8.count <= 253, dns.utf8.contains(where: { (97...122).contains($0) }),
-              labels.allSatisfy({ label in
-                  (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
-                    && label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
-              }),
-              (1...65535).contains(port) else { throw TransportError.unsupportedRequest }
-        self.host = dns
-        self.port = port
+    /// Gets the server of a URL. It throws the error that URLSession gives for a URL without a valid one.
+    init(_ url: URLComponents) throws {
+        let written: String?
+        if #available(iOS 16, *) { written = url.encodedHost } else { written = url.percentEncodedHost }
+        // URLComponents gives no port if the number is too large
+        guard let host = written?.lowercased(), !host.isEmpty, url.port != nil || url.rangeOfPort == nil,
+              (1...65535).contains(url.port ?? 443) else { throw URLError(.cannotConnectToHost) }
+        port = url.port ?? 443
+        if host.hasPrefix("[") {
+            let address = String(host.dropFirst().dropLast()).removingPercentEncoding ?? ""
+            guard IPv6Address(address) != nil else { throw URLError(.cannotFindHost) }
+            self.host = address
+            return
+        }
+        // Network reads some other characters as the name of an interface
+        let labels = Self.withoutLastDot(host).split(separator: ".", omittingEmptySubsequences: false)
+        guard host.utf8.count <= 254, labels.allSatisfy({ label in
+            (1...63).contains(label.utf8.count)
+                && label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }
+        }) else { throw URLError(.cannotFindHost) }
+        self.host = host
+    }
+
+    private static func withoutLastDot(_ host: String) -> String { return host.hasSuffix(".") ? String(host.dropLast()) : host }
+
+    /// The server name for the TLS handshake, or nil for an IP address.
+    var nameForTLS: String? {
+        let name = Self.withoutLastDot(host)
+        return IPv4Address(name) == nil && IPv6Address(name) == nil ? name : nil
+    }
+
+    /// The host as it is in a URL.
+    var hostInURL: String { return host.contains(":") ? "[" + host.replacingOccurrences(of: "%", with: "%25") + "]" : host }
+}
+
+/// The connections to each server. Everything here runs on the event loop.
+final class ServerPools: @unchecked Sendable {
+    private let loop: EventLoop
+    private let make: @Sendable (Server, NetworkLimits) -> ConnectionPool
+    // the pools of a server are in the order of the raw values of their limits
+    private var servers: [Server: [ConnectionPool]] = [:]
+    private var isEnded = false
+
+    init(loop: EventLoop, make: @escaping @Sendable (Server, NetworkLimits) -> ConnectionPool) {
+        self.loop = loop
+        self.make = make
+    }
+
+    /// Each pool that exists.
+    var all: [ConnectionPool] {
+        loop.preconditionInEventLoop()
+        return servers.values.flatMap { $0 }
+    }
+
+    /// Gets the pool for a request, or nil after the end.
+    func pool(for server: Server, _ limits: NetworkLimits) -> ConnectionPool? {
+        loop.preconditionInEventLoop()
+        guard !isEnded else { return nil }
+        let pools = servers[server] ?? NetworkLimits.all.map { make(server, $0) }
+        servers[server] = pools
+        return pools[limits.rawValue]
+    }
+
+    func end() {
+        isEnded = true
+        all.forEach { $0.end() }
+    }
+}
+
+/// Sends the requests of one session.
+final class Transport: Sendable {
+    let loop: EventLoop
+    /// The connections. A request uses only those of its own server and its own limits.
+    private let servers: ServerPools
+
+    init(mode: HTTPMode = .http1, idleTimeout: TimeInterval = 30,
+         clock: @escaping @Sendable () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) }, check: IndependentCheck) throws {
         var config = TLSConfiguration.makeClientConfiguration()
         // SwiftNIO SSL asks the callback of the handler about the certificates only with this value
         config.certificateVerification = .fullVerification
@@ -108,7 +170,7 @@ final class Transport: Sendable {
         let context = try NIOSSLContext(configuration: config)
         let loop = NIOTSEventLoopGroup.singleton.next()
         self.loop = loop
-        pools = NetworkLimits.all.map { limits in
+        servers = ServerPools(loop: loop) { server, limits in
             ConnectionPool(loop: loop, check: check, mode: mode, idleTimeout: idleTimeout, clock: clock) { connection in
                 NIOTSConnectionBootstrap(group: loop)
                     .tcpOptions(NWProtocolTCP.Options())
@@ -120,13 +182,13 @@ final class Transport: Sendable {
                             guard !connection.isClosed else { throw CancellationError() }
                             connection.channel = channel
                             let pipeline = channel.pipeline.syncOperations
-                            let tls = try NIOSSLClientHandler(context: context, serverHostname: dns,
-                                                              customVerificationCallback: Self.verification(check, for: connection))
+                            let tls = try NIOSSLClientHandler(context: context, serverHostname: server.nameForTLS,
+                                                              customVerificationCallback: Self.verification(check, server, for: connection))
                             try pipeline.addHandler(tls)
                             try pipeline.addHandler(ConnectionHandler(connection, tls, mode))
                         }
                     }
-                    .connect(host: dns, port: port).whenFailure { connection.close($0) }
+                    .connect(host: server.host, port: server.port).whenFailure { connection.close($0) }
             }
         }
     }
@@ -135,8 +197,8 @@ final class Transport: Sendable {
 
     /// Closes the connections. The transport sends no more requests.
     func end() {
-        let pools = self.pools
-        loop.execute { pools.forEach { $0.end() } }
+        let servers = self.servers
+        loop.execute { servers.end() }
     }
 
     // a time that is not positive or not finite is no limit
@@ -152,15 +214,19 @@ final class Transport: Sendable {
         try Task.checkCancellation()
         // the limits of the session, before the request waits
         let written = try makeMessage(request)
-        let pool = pools[NetworkLimits(request).rawValue]
+        let server = written.server, limits = NetworkLimits(request)
         let operation = RequestOperation(method: written.head.method, loop: loop, timeout: Transport.amount(request.timeoutInterval)) {
             let processed: URLRequest
             do { processed = try process(request) } catch { throw ProcessingError(cause: error) }
-            return try self.makeMessage(processed)
+            let message = try self.makeMessage(processed)
+            // the connection is for the server of the request of the app
+            guard message.server == server else { throw TransportError.unsupportedRequest }
+            return message
         }
         return try await withTaskCancellationHandler {
             loop.execute {
                 guard !operation.finished else { return }
+                guard let pool = self.servers.pool(for: server, limits) else { return operation.finish(.failure(CancellationError())) }
                 operation.start(limit: Transport.amount(limit))
                 pool.submit(operation)
             }
@@ -170,20 +236,23 @@ final class Transport: Sendable {
         }
     }
 
+    /// Each pool that exists, for tests. It must be read on the event loop.
+    var pools: [ConnectionPool] { return servers.all }
+
     /// The channels that are not closed, for tests.
     func channelsForTesting() async throws -> [Channel] {
         return try await loop.submit { self.pools.flatMap { $0.connections }.compactMap { $0.channel } }.get()
     }
 
     // This replaces each check of SwiftNIO SSL, also the one of the host name.
-    private static func verification(_ check: IndependentCheck, for connection: Connection) -> NIOSSLCustomVerificationCallback {
+    private static func verification(_ check: IndependentCheck, _ server: Server, for connection: Connection) -> NIOSSLCustomVerificationCallback {
         return { chain, promise in
             // the check can block, so it does not run on the event loop
             DispatchQueue.global(qos: .userInitiated).async {
                 // before the check, so that a change during the check makes the connection old
                 let generation = check.generation()
                 // a certificate that cannot be read has no data, which the check refuses
-                let isAccepted = check.accepts(chain.map { Data((try? $0.toDERBytes()) ?? []) })
+                let isAccepted = check.accepts(chain.map { Data((try? $0.toDERBytes()) ?? []) }, server.host, server.port)
                 promise.futureResult.eventLoop.execute {
                     connection.generation = generation
                     connection.isAccepted = isAccepted
@@ -201,9 +270,9 @@ final class Transport: Sendable {
 
     func makeMessage(_ request: URLRequest) throws -> Message {
         guard let url = request.url, let c = URLComponents(url: url, resolvingAgainstBaseURL: true),
-              c.scheme?.lowercased() == "https", c.host?.lowercased() == host,
-              (c.port ?? 443) == port, c.user == nil, c.password == nil,
-              request.httpBodyStream == nil, let method = request.httpMethod, Self.isToken(method),
+              c.scheme?.lowercased() == "https" else { throw TransportError.unsupportedRequest }
+        let server = try Server(c)
+        guard c.user == nil, c.password == nil, request.httpBodyStream == nil, let method = request.httpMethod, Self.isToken(method),
               // SwiftNIO removes the length of a TRACE request, but not its body
               !["CONNECT", "TRACE"].contains(method)
         else { throw TransportError.unsupportedRequest }
@@ -213,7 +282,7 @@ final class Transport: Sendable {
         var hasLength = !["GET", "HEAD"].contains(method)
         guard target.hasPrefix("/"), hasLength || body.isEmpty else { throw TransportError.unsupportedRequest }
         var headers = HTTPHeaders()
-        headers.add(name: "Host", value: port == 443 && c.port == nil ? host : "\(host):\(port)")
+        headers.add(name: "Host", value: server.hostInURL + (c.port.map { ":\($0)" } ?? ""))
         let reserved = ["host", "connection", "transfer-encoding", "upgrade", "expect",
                         "proxy-authorization", "proxy-connection", "te", "trailer", "keep-alive"]
         for (name, value) in request.allHTTPHeaderFields ?? [:] {
@@ -232,12 +301,13 @@ final class Transport: Sendable {
         for (name, value) in DefaultHeaders.current where !headers.contains(name: name) { headers.add(name: name, value: value) }
         if hasLength { headers.add(name: "Content-Length", value: String(body.count)) }
         let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: method), uri: target, headers: headers)
-        return Message(url: url, head: head, body: body)
+        return Message(url: url, server: server, head: head, body: body)
     }
 }
 
 struct Message: Sendable {
     let url: URL
+    let server: Server
     let head: HTTPRequestHead
     let body: Data
 }

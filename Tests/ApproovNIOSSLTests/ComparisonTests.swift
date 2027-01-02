@@ -249,7 +249,7 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
             let port = try XCTUnwrap(server.localAddress?.port)
             let request = URLRequest(url: try XCTUnwrap(URL(string: "https://localhost:\(port)/")))
             var codes: [URLError.Code?] = []
-            for session in [ApproovService.makeSession(configuration: .ephemeral), ApproovService.makeNIOSSLSession(host: "localhost", port: port)] {
+            for session in [ApproovService.makeSession(configuration: .ephemeral), ApproovService.makeNIOSSLSession()] {
                 do {
                     _ = try await session.data(for: request)
                     XCTFail("the server has no TLS")
@@ -258,6 +258,22 @@ final class ComparisonTests: NIOSSLTestCase, @unchecked Sendable {
             }
             XCTAssertEqual(codes, [.secureConnectionFailed, .secureConnectionFailed], text ?? "closed")
             try await server.close().get()
+        }
+    }
+
+    func testAURLWithoutAServer() async throws {
+        try initialize()
+        for (text, code) in [("https:///path", .cannotConnectToHost), ("https://localhost:0/", .cannotConnectToHost),
+                             ("https://localhost:65536/", .cannotConnectToHost), ("https://localhost:99999999999999999999/", .cannotConnectToHost),
+                             ("https://a%20b/", .cannotFindHost), ("https://unknown.invalid/", .cannotFindHost)] as [(String, URLError.Code)] {
+            let url = try XCTUnwrap(URL(string: text), text)
+            for session in [ApproovService.makeSession(configuration: .ephemeral), ApproovService.makeNIOSSLSession()] {
+                do {
+                    _ = try await session.data(from: url)
+                    XCTFail("there is no server")
+                } catch { XCTAssertEqual((error as? URLError)?.code, code, text) }
+                session.invalidateAndCancel()
+            }
         }
     }
 

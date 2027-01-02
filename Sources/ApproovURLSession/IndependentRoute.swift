@@ -20,12 +20,12 @@ import Foundation
 /// The connection check for a transport that opens its connections itself.
 package struct IndependentCheck: Sendable {
     /// Decides if a connection is accepted. It gets the DER form of each certificate, in the order that the server
-    /// sent them. It can block.
-    package let accepts: @Sendable ([Data]) -> Bool
+    /// sent them, and the host and port of the connection. It can block.
+    package let accepts: @Sendable ([Data], String, Int) -> Bool
     /// Counts the changes after which a connection that is open gets no new request.
     package let generation: @Sendable () -> Int
 
-    package init(accepts: @escaping @Sendable ([Data]) -> Bool, generation: @escaping @Sendable () -> Int) {
+    package init(accepts: @escaping @Sendable ([Data], String, Int) -> Bool, generation: @escaping @Sendable () -> Int) {
         self.accepts = accepts
         self.generation = generation
     }
@@ -43,21 +43,21 @@ package protocol IndependentTransport: Sendable {
     func end()
 }
 
-/// Sends the requests of a session to one host with the transport of the optional product.
+/// Sends the requests of a session with the transport of the optional product.
 struct IndependentRoute: Sendable {
-    let host: String
-    let port: Int
     let resourceTimeout: TimeInterval
     let transport: any IndependentTransport
 
     /// Writes the URL of a request as the transport sends it, because the signatures cover the URL: the scheme and the
-    /// host in lowercase, and the port without leading zeros. The rest of the URL does not change.
+    /// host in lowercase, the port without leading zeros, and no user name or password. The rest of the URL does not change.
     static func sentForm(of request: URLRequest) -> URLRequest {
         guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return request }
         let host = parts.host?.lowercased(), port = parts.port
         parts.scheme = parts.scheme?.lowercased()
         parts.host = host
         parts.port = port
+        parts.user = nil
+        parts.password = nil
         guard let sent = parts.url, sent.absoluteString != url.absoluteString else { return request }
         var request = request
         request.url = sent
@@ -65,10 +65,9 @@ struct IndependentRoute: Sendable {
     }
 
     func validate(_ request: URLRequest) throws {
-        guard let url = request.url, url.scheme?.lowercased() == "https",
-              url.host?.lowercased() == host, (url.port ?? 443) == port,
-              url.user == nil, url.password == nil,
-              request.httpBodyStream == nil, let method = request.httpMethod, !["CONNECT", "TRACE"].contains(method) else {
+        let scheme = request.url?.scheme?.lowercased()
+        if scheme == "http" { throw URLError(.appTransportSecurityRequiresSecureConnection) }
+        guard scheme == "https", request.httpBodyStream == nil, let method = request.httpMethod, !["CONNECT", "TRACE"].contains(method) else {
             throw URLError(.unsupportedURL)
         }
         if ["GET", "HEAD"].contains(method), request.httpBody?.isEmpty == false { throw URLError(.dataLengthExceedsMaximum) }
@@ -86,18 +85,16 @@ struct IndependentRoute: Sendable {
 }
 
 extension ApproovService {
-    package static func makeIndependentSession(host: String, port: Int,
-                                               transport: (IndependentCheck) -> any IndependentTransport) -> URLSession {
+    package static func makeIndependentSession(transport: (IndependentCheck) -> any IndependentTransport) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         let context = ApproovSessionContext(configuration: configuration, delegate: nil)
-        let check = IndependentCheck(accepts: { ApproovConnectionCheck.accepts(chain: $0, host: host.lowercased(), port: port) },
+        let check = IndependentCheck(accepts: { ApproovConnectionCheck.accepts(chain: $0, host: $1, port: $2) },
                                      generation: { ApproovPins.connectionGeneration })
-        context.independent = IndependentRoute(host: host.lowercased(), port: port,
-                                               resourceTimeout: configuration.timeoutIntervalForResource, transport: transport(check))
+        context.independent = IndependentRoute(resourceTimeout: configuration.timeoutIntervalForResource, transport: transport(check))
         return makeProtectedSession(context, delegateQueue: nil)
     }
 }

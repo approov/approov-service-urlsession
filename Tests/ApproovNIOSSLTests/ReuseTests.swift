@@ -37,8 +37,9 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
     // the answer with the path and body of its request
     private let echo: Respond = { Answer(parts: ["\($0.head.uri) \($0.body)"]) }
 
-    private func request(_ server: Loopback, _ path: String = "/", post: String? = nil, timeout: TimeInterval = 20) -> URLRequest {
-        var request = server.request(path: path)
+    private func request(_ server: Loopback, _ path: String = "/", post: String? = nil, timeout: TimeInterval = 20,
+                         host: String = "localhost") -> URLRequest {
+        var request = server.request(host: host, path: path)
         request.setValue(nil, forHTTPHeaderField: "Approov-Token")
         request.timeoutInterval = timeout
         if let post {
@@ -206,6 +207,97 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    // MARK: more than one server
+
+    func testEachServerGetsItsOwnRequests() async throws {
+        try initialize()
+        for http2 in [false, true] {
+            var servers: [Loopback] = []
+            for _ in 0..<4 { servers.append(try await Loopback.start(respond: echo, http2: http2)) }
+            let session = self.session(servers[0])
+            // the path has the number of the server and the number of the request
+            let outcomes = await send(session, (0..<80).map { request(servers[$0 % 4], "/\($0 % 4)/\($0)") })
+            XCTAssertEqual(outcomes, (0..<80).map { .ok("/\($0 % 4)/\($0) ") }, "\(http2)")
+            for (index, server) in servers.enumerated() {
+                XCTAssertEqual(Set(server.capture.heads.map { $0.uri }), Set((0..<80).filter { $0 % 4 == index }.map { "/\(index)/\($0)" }))
+                XCTAssertEqual(server.capture.requests.count, 20)
+                for head in server.capture.heads { XCTAssertEqual(head.headers["host"], ["localhost:\(server.port)"]) }
+                XCTAssertLessThanOrEqual(server.capture.connections, http2 ? 1 : 6)
+                XCTAssertFalse(server.capture.isPipelined)
+            }
+            session.finishTasksAndInvalidate()
+            await wait("each connection closes") { servers.allSatisfy { $0.capture.closedConnections.count == $0.capture.connections } }
+            for server in servers { try await server.server.close().get() }
+        }
+    }
+
+    func testEachHostHasItsOwnPins() async throws {
+        trust(Fixture.root, Fixture.addressRoot)
+        pins([Fixture.rootPin], address: [Fixture.addressRootPin])
+        try ApproovService.initialize(config: testConfig, comment: nil)
+        for http2 in [false, true] {
+            let name = try await Loopback.start(http2: http2), address = try await Loopback.start(chain: [Fixture.address], http2: http2)
+            let session = self.session(name)
+            for (server, host, isAccepted) in [(name, "localhost", true), (address, "127.0.0.1", true),
+                                               (name, "127.0.0.1", false), (address, "localhost", false)] {
+                let count = server.capture.requests.count
+                let outcome = await send(session, request(server, host: host))
+                XCTAssertEqual(outcome, isAccepted ? .ok() : .failed(.serverCertificateUntrusted), "\(host) \(isAccepted) \(http2)")
+                XCTAssertEqual(server.capture.requests.count, isAccepted ? count + 1 : count)
+            }
+            // the certificate is valid for the address, but its pin is the one of the other host
+            self.pins([Fixture.rootPin], address: [Fixture.rootPin])
+            _ = try? ApproovService.fetchToken(url: "https://localhost/")
+            let outcome = await send(session, request(address, host: "127.0.0.1"))
+            XCTAssertEqual(outcome, .failed(.serverCertificateUntrusted), "\(http2)")
+            self.pins([Fixture.rootPin], address: [Fixture.addressRootPin])
+            _ = try? ApproovService.fetchToken(url: "https://localhost/")
+            session.invalidateAndCancel()
+            for server in [name, address] { try await server.server.close().get() }
+        }
+    }
+
+    func testAnAddressAndADotAtTheEnd() async throws {
+        trust(Fixture.root, Fixture.addressRoot)
+        try initialize()
+        for http2 in [false, true] {
+            for (host, address, chain) in [("127.0.0.1", "127.0.0.1", [Fixture.address]), ("[::1]", "::1", [Fixture.address]),
+                                           ("localhost.", "127.0.0.1", [Fixture.good, Fixture.intermediate])] {
+                let server = try await Loopback.start(chain: chain, http2: http2, address: address)
+                let session = self.session(server)
+                let outcome = await send(session, request(server, host: host))
+                XCTAssertEqual(outcome, .ok(), "\(host) \(http2)")
+                XCTAssertEqual(server.capture.heads.first?.headers["host"], ["\(host):\(server.port)"], "\(http2)")
+                session.invalidateAndCancel()
+                try await server.server.close().get()
+            }
+        }
+    }
+
+    func testARequestWhoseServerChanges() async throws {
+        try initialize()
+        let server = try await Loopback.start(), other = try await Loopback.start()
+        let transport = try server.transport()
+        do {
+            _ = try await transport.send(server.request()) { request in
+                var request = request
+                request.url = other.request().url
+                return request
+            }
+            XCTFail("the request was sent")
+        } catch { XCTAssertEqual(error as? TransportError, .unsupportedRequest) }
+        XCTAssertTrue(server.capture.requests.isEmpty)
+        XCTAssertEqual(other.capture.connections, 0)
+        transport.end()
+        do {
+            _ = try await transport.send(other.request())
+            XCTFail("the transport has ended")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        let count = try await transport.loop.submit { transport.pools.count }.get()
+        XCTAssertEqual(count, 8, "only the pools of the first server")
+        for server in [server, other] { try await server.server.close().get() }
+    }
+
     // MARK: reuse
 
     func testRequestsInSequenceUseOneConnection() async throws {
@@ -358,7 +450,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             }
             var waiting = 0
             for _ in 0..<100 where waiting < 3 {
-                waiting = try await transport.loop.submit { transport.pools[0].waiting.count }.get()
+                waiting = try await transport.loop.submit { transport.pools.first?.waiting.count ?? 0 }.get()
                 try await Task.sleep(nanoseconds: 5_000_000)
             }
             XCTAssertEqual(waiting, 3)
@@ -1071,7 +1163,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             }
             var waiting = 0
             for _ in 0..<100 where waiting < 3 {
-                waiting = try await transport.loop.submit { transport.pools[0].waiting.count }.get()
+                waiting = try await transport.loop.submit { transport.pools.first?.waiting.count ?? 0 }.get()
                 try await Task.sleep(nanoseconds: 1_000_000)
             }
             XCTAssertEqual(waiting, 3)
@@ -1104,7 +1196,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             let event = notViable
             // looks in each turn of the event loop, so it finds the channel before TCP connects
             @Sendable func look() {
-                guard let channel = transport.pools[0].connections.first?.channel else { return transport.loop.execute(look) }
+                guard let channel = transport.pools.first?.connections.first?.channel else { return transport.loop.execute(look) }
                 let isActive = channel.isActive
                 channel.pipeline.fireUserInboundEventTriggered(event)
                 fired.succeed(isActive)
@@ -1148,7 +1240,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                 context = (session?.delegate as? ApproovProtectedSessionDelegate)?.context
                 _ = await send(session!, request(server))
                 let transport = try XCTUnwrap((context?.independent?.transport as? SessionTransport)?.transport.get())
-                pool = transport.pools[0]
+                pool = try await transport.loop.submit { transport.pools[0] }.get()
                 channel = try await transport.channelsForTesting().first
                 XCTAssertNotNil(channel)
                 let open = await self.open(session!, server, request(server))

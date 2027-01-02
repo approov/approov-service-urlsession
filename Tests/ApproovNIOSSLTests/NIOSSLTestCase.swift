@@ -26,6 +26,7 @@ import NIOHTTP1
 
 /// The set-up for the tests of the optional product. The root of the test server counts as trusted.
 class NIOSSLTestCase: XCTestCase, @unchecked Sendable {
+    let testConfig = "#test-account#mAxOF0ekJUOC36J5XWmVmVipOcUoEdMjhPSp2FVtyTo="
     let wrongPin = Data(repeating: 3, count: 32).base64EncodedString()
 
     override func setUpWithError() throws {
@@ -42,17 +43,22 @@ class NIOSSLTestCase: XCTestCase, @unchecked Sendable {
         super.tearDown()
     }
 
-    func trust(_ root: String) {
-        let text = root.components(separatedBy: "\n").filter { !$0.hasPrefix("-") }.joined()
-        ApproovConnectionCheck.testAnchors = .init(certificates: [Data(base64Encoded: text)!], date: Fixture.date)
+    func trust(_ roots: String...) {
+        let certificates = roots.map { root in
+            Data(base64Encoded: root.components(separatedBy: "\n").filter { !$0.hasPrefix("-") }.joined())!
+        }
+        ApproovConnectionCheck.testAnchors = .init(certificates: certificates, date: Fixture.date)
     }
 
-    /// Sets the pins of the test server and the Managed Trust Roots. With nil, the server is not an API domain.
-    func pins(_ own: [String]?, roots: [String] = []) {
+    /// Sets the pins of the test server and the Managed Trust Roots. With nil, the server is not an API domain. The server
+    /// can also have the address 127.0.0.1, which is an API domain if it has pins.
+    func pins(_ own: [String]?, roots: [String] = [], address: [String]? = nil) {
         func list(_ pins: [String]) -> String { return "[" + pins.map { "\"\($0)\"" }.joined(separator: ",") + "]" }
-        let host = own.map { "\"localhost\":\(list($0))," } ?? ""
+        let hosts = [("localhost", own), ("127.0.0.1", address)].filter { $0.1 != nil }
+        let host = hosts.map { "\"\($0.0)\":\(list($0.1 ?? []))," }.joined()
+        let domains = list(hosts.map { $0.0 })
         MockSDKAttesterProxyController.loadScenarioJSON("""
-        {"activeCase":"test","cases":{"test":{"protectedDomains":[\(own == nil ? "" : "\"localhost\"")],
+        {"activeCase":"test","cases":{"test":{"protectedDomains":\(domains),
          "initialSecureStrings":{"placeholder":"demo-value"},
          "pins":{"public-key-sha256":{\(host)"*":\(list(roots))}}}}}
         """)
@@ -67,7 +73,7 @@ class NIOSSLTestCase: XCTestCase, @unchecked Sendable {
 
     func initialize(_ own: [String]? = [Fixture.pin], roots: [String] = []) throws {
         pins(own, roots: roots)
-        try ApproovService.initialize(config: "#test-account#mAxOF0ekJUOC36J5XWmVmVipOcUoEdMjhPSp2FVtyTo=", comment: nil)
+        try ApproovService.initialize(config: testConfig, comment: nil)
     }
 
     /// Recreates the base of each signature from the request that the server got, and checks the signatures.
@@ -113,7 +119,7 @@ class NIOSSLTestCase: XCTestCase, @unchecked Sendable {
     }
 
     func session(_ server: Loopback, mode: HTTPMode = .negotiate) -> URLSession {
-        return ApproovService.makeNIOSSLSession(host: "localhost", port: server.port, mode: mode)
+        return ApproovService.makeNIOSSLSession(mode: mode)
     }
 }
 #endif

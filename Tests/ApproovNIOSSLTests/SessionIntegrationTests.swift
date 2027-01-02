@@ -62,7 +62,7 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
             let client = session(s)
             for form in ["https://LocalHost:PORT/a", "HTTPS://localhost:PORT/a", "https://localhost:0PORT/a", "https://localhost:PORT",
                          "https://localhost:PORT?x=1", "https://localhost:PORT/%2f%7e?y=%2f%7e", "https://localhost:PORT/a|b?c=|",
-                         "https://localhost:PORT/a?x=1#Part", "HTTPS://LOCALHOST:0PORT?Q=A%2fb#Part"] {
+                         "https://localhost:PORT/a?x=1#Part", "https://user:pw@localhost:PORT/a", "HTTPS://LOCALHOST:0PORT?Q=A%2fb#Part"] {
                 for post in [false, true] {
                     var request = self.request(s)
                     request.url = try XCTUnwrap(URL(string: form.replacingOccurrences(of: "PORT", with: String(s.port))), form)
@@ -74,8 +74,8 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
                     try assertSigned(XCTUnwrap(s.capture.heads.last), "\(form) \(http2)")
                 }
             }
-            XCTAssertEqual(s.capture.heads[9 * 2 - 1].uri, "/?Q=A%2fb")
-            XCTAssertEqual(s.capture.heads.count, 18)
+            XCTAssertEqual(s.capture.heads[10 * 2 - 1].uri, "/?Q=A%2fb")
+            XCTAssertEqual(s.capture.heads.count, 20)
             client.invalidateAndCancel()
             try await s.server.close().get()
         }
@@ -84,7 +84,8 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
     func testTheFormOfTheURL() throws {
         for (url, sent) in [("https://Example.COM:443/A%2fB?C=%7e", "https://example.com:443/A%2fB?C=%7e"),
                             ("https://example.com:0443", "https://example.com:443"), ("HTTPS://example.com/?", "https://example.com/?"),
-                            ("https://example.com//a/../b#C", "https://example.com//a/../b#C")] {
+                            ("https://example.com//a/../b#C", "https://example.com//a/../b#C"),
+                            ("https://user:pw@example.com/a", "https://example.com/a"), ("https://[FE80::1]:0443/", "https://[fe80::1]:443/")] {
             let request = URLRequest(url: try XCTUnwrap(URL(string: url)))
             XCTAssertEqual(IndependentRoute.sentForm(of: request).url?.absoluteString, sent)
         }
@@ -177,7 +178,7 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
         await fulfillment(of: [done, s.capture.closed], timeout: 5)
     }
 
-    func testRefusesWrongOriginAndUnsupportedMethod() async throws {
+    func testRefusesHTTPAndUnsupportedMethod() async throws {
         try initialize()
         // these limits are checked before the processing
         ApproovService.setRequestDecider { _ in
@@ -190,8 +191,8 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
         var trace = request(s)
         trace.httpMethod = "TRACE"
         await reject(client, trace, .unsupportedURL)
-        let other = URLRequest(url: URL(string: "https://127.0.0.1:\(s.port)/wrong-origin")!)
-        await reject(client, other, .unsupportedURL)
+        let http = URLRequest(url: URL(string: "http://localhost:\(s.port)/")!)
+        await reject(client, http, .appTransportSecurityRequiresSecureConnection)
         XCTAssertEqual(s.capture.connections, 0)
     }
 

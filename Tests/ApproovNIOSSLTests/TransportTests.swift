@@ -156,11 +156,34 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
         XCTAssertNil(s.capture.received.range(of: Data("synthetic-value".utf8)))
     }
 
-    func testAnotherDestinationIsNotSupported() throws {
-        let check = IndependentCheck(accepts: { _ in true }, generation: { 0 })
-        XCTAssertThrowsError(try Transport(host: "127.0.0.1", check: check))
-        let client = try Transport(host: "localhost", check: check)
-        for url in ["http://localhost/", "https://other.invalid/", "https://localhost:444/", "https://user@localhost/"] {
+    func testTheServerOfAURL() throws {
+        func server(_ text: String) throws -> Server {
+            return try Server(XCTUnwrap(URLComponents(url: XCTUnwrap(URL(string: text), text), resolvingAgainstBaseURL: true), text))
+        }
+        for (url, host, port, name, hostInURL) in [
+            ("https://Example.COM", "example.com", 443, "example.com", "example.com"), ("https://a_b.test.:8443/", "a_b.test.", 8443, "a_b.test", "a_b.test."),
+            ("https://127.0.0.1/", "127.0.0.1", 443, nil, "127.0.0.1"), ("https://[::1]:1/", "::1", 1, nil, "[::1]"),
+            ("https://xn--bcher-kva.test/", "xn--bcher-kva.test", 443, "xn--bcher-kva.test", "xn--bcher-kva.test")]
+            as [(String, String, Int, String?, String)] {
+            let server = try server(url)
+            XCTAssertEqual(server.host, host)
+            XCTAssertEqual(server.port, port, url)
+            XCTAssertEqual(server.nameForTLS, name, url)
+            XCTAssertEqual(server.hostInURL, hostInURL)
+        }
+        // URL accepts other characters in a host from iOS 17
+        if #available(iOS 17, *) { XCTAssertEqual(try server("https://b\u{FC}cher.test/").host, "xn--bcher-kva.test") }
+        let long = String(repeating: "a", count: 64)
+        for (url, code) in [("https:///path", .cannotConnectToHost), ("https://a.test:0/", .cannotConnectToHost), ("https://a.test:65536/", .cannotConnectToHost),
+                            ("https://a.test:99999999999999999999/", .cannotConnectToHost), ("https://a%20b/", .cannotFindHost), ("https://a%25lo0/", .cannotFindHost),
+                            ("https://a..test/", .cannotFindHost), ("https://\(long).test/", .cannotFindHost)] as [(String, URLError.Code)] {
+            XCTAssertThrowsError(try server(url), url) { XCTAssertEqual(($0 as? URLError)?.code, code, url) }
+        }
+    }
+
+    func testAMessageThatIsNotSupported() throws {
+        let client = try Transport(check: IndependentCheck(accepts: { _, _, _ in true }, generation: { 0 }))
+        for url in ["http://localhost/", "https://user@localhost/"] {
             XCTAssertThrowsError(try client.makeMessage(URLRequest(url: URL(string: url)!)))
         }
         var request = URLRequest(url: URL(string: "https://localhost/")!)
@@ -169,7 +192,7 @@ final class TransportTests: NIOSSLTestCase, @unchecked Sendable {
     }
 
     func testTheMethodOfAMessage() throws {
-        let client = try Transport(host: "localhost", check: IndependentCheck(accepts: { _ in true }, generation: { 0 }))
+        let client = try Transport(check: IndependentCheck(accepts: { _, _, _ in true }, generation: { 0 }))
         func request(_ method: String, _ body: String?) -> URLRequest {
             var request = URLRequest(url: URL(string: "https://localhost/")!)
             request.httpMethod = method

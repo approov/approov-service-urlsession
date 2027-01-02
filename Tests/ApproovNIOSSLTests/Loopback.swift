@@ -279,7 +279,7 @@ struct Loopback {
     static func start(version: TLSVersion = .tlsv13, chain: [String] = [Fixture.good, Fixture.intermediate],
                       answer: Answer = Answer(), respond: Respond? = nil,
                       stall: Bool = false, http2: Bool = false, advertise: Bool = true, streamLimit: Int = 100,
-                      handshakeDelay: TimeInterval = 0) async throws -> Loopback {
+                      handshakeDelay: TimeInterval = 0, address: String = "127.0.0.1") async throws -> Loopback {
         let respond = respond ?? { _ in answer }
         let certificates = try chain.map { NIOSSLCertificateSource.certificate(try NIOSSLCertificate(bytes: Array($0.utf8), format: .pem)) }
         let key = try NIOSSLPrivateKey(bytes: Array(Fixture.key.utf8), format: .pem)
@@ -312,7 +312,7 @@ struct Loopback {
                         }
                     }
                 }.futureResult
-            }.bind(host: "127.0.0.1", port: 0).get()
+            }.bind(host: address, port: 0).get()
         return Loopback(server: server, capture: capture)
     }
 
@@ -320,15 +320,15 @@ struct Loopback {
     func transport(mode: HTTPMode = .http1, idleTimeout: TimeInterval = 30,
                    clock: @escaping @Sendable () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) },
                    beforeCheck: @escaping @Sendable () -> Void = {}) throws -> Transport {
-        let check = IndependentCheck(accepts: { [port] chain in
+        let check = IndependentCheck(accepts: { chain, host, port in
             beforeCheck()
-            return ApproovConnectionCheck.accepts(chain: chain, host: "localhost", port: port)
+            return ApproovConnectionCheck.accepts(chain: chain, host: host, port: port)
         }, generation: { ApproovPins.connectionGeneration })
-        return try Transport(host: "localhost", port: port, mode: mode, idleTimeout: idleTimeout, clock: clock, check: check)
+        return try Transport(mode: mode, idleTimeout: idleTimeout, clock: clock, check: check)
     }
 
-    func request(post: Bool = false, path: String = "/v1/a%2Fb?x=1&x=%2B") -> URLRequest {
-        var request = URLRequest(url: URL(string: "https://localhost:\(port)\(path)")!)
+    func request(post: Bool = false, host: String = "localhost", path: String = "/v1/a%2Fb?x=1&x=%2B") -> URLRequest {
+        var request = URLRequest(url: URL(string: "https://\(host):\(port)\(path)")!)
         request.setValue("synthetic-value", forHTTPHeaderField: "Approov-Token")
         if post {
             request.httpMethod = "POST"

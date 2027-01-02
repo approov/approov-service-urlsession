@@ -26,8 +26,9 @@ extension ApproovService {
      * checks each connection, as for a session from makeSession.
      *
      * The session has these limits:
-     * - It sends http and https requests to one host and port only, and only with https. The host is a DNS name, not an
-     *   IP address. The system loads other URLs, such as data: and file:, as for any URLSession.
+     * - It sends https requests to any host. An http request fails. The system loads other URLs, such as data: and file:,
+     *   as for any URLSession.
+     * - It removes a user name and a password from the URL of a request.
      * - It supports data tasks with each method except CONNECT and TRACE. Any other task fails.
      * - The body of a request and the body of a response are in memory. A body stream is not supported. The app gets the
      *   body of the response in one part, when it is complete.
@@ -50,16 +51,14 @@ extension ApproovService {
      * The timeoutInterval of a request is the time without progress, as for any URLSession.
      *
      * This method never fails. Your app can call it before initialize, and requests after initialize are then
-     * protected. If the host is not valid, each request fails.
+     * protected.
      *
-     * @param host is the host that the session sends requests to
-     * @param port is the port of the host
      * @param mode is the HTTP version, which the server selects by default
      * @return the session
      */
-    public static func makeNIOSSLSession(host: String, port: Int = 443, mode: HTTPMode = .negotiate) -> URLSession {
-        return makeIndependentSession(host: host, port: port) { check in
-            SessionTransport(transport: Result { try Transport(host: host, port: port, mode: mode, check: check) })
+    public static func makeNIOSSLSession(mode: HTTPMode = .negotiate) -> URLSession {
+        return makeIndependentSession { check in
+            SessionTransport(transport: Result { try Transport(mode: mode, check: check) })
         }
     }
 }
@@ -86,6 +85,8 @@ struct SessionTransport: IndependentTransport {
             return (response, result.body)
         } catch let error as ProcessingError {
             throw error.cause
+        } catch let error as URLError {
+            throw error
         } catch ChannelError.connectTimeout, TransportError.timedOut {
             throw URLError(.timedOut)
         } catch let error as NWError {
