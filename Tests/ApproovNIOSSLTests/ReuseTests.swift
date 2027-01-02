@@ -1152,9 +1152,10 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 1)
             })
             let sender = SessionTransport(transport: .success(transport))
+            let client = IndependentClient(response: { _ in XCTFail("a response") }, data: { _ in }, flow: IndependentFlow())
             let tasks = [nil, "body", nil].map { post in
                 let request = self.request(server, post: post)
-                return Task { _ = try await sender.send(request, limit: 60, process: { $0 }) }
+                return Task { try await sender.send(request, limit: 60, client: client, process: { $0 }) }
             }
             if stall {
                 await wait("the server has the first bytes of TLS") { !server.capture.received.isEmpty }

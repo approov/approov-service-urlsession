@@ -126,7 +126,7 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
             do {
                 #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
                 if let route = context.independent {
-                    guard appTask is URLSessionDataTask, !(appTask is URLSessionUploadTask) else {
+                    guard (appTask is URLSessionDataTask && !(appTask is URLSessionUploadTask)) || appTask is URLSessionDownloadTask else {
                         throw URLError(.unsupportedURL)
                     }
                     self.send(request, on: route)
@@ -237,7 +237,9 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
         guard !isStopped else {
             return
         }
-        exchange = IndependentExchange(route: route, request: request, appURL: appURL, process: { [weak self] request, isAppURL in
+        // the target of a resumed download gets no protection
+        exchange = IndependentExchange(route: route, request: request, appURL: appURL, processesTargets: resumedHeaderNames == nil,
+                                       process: { [weak self] request, isAppURL in
             guard let self else { throw URLError(.cancelled) }
             return try self.process(request, substitutesQuery: isAppURL)
         }, handler: self)

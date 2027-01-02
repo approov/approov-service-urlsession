@@ -201,19 +201,44 @@ final class Connection: @unchecked Sendable {
         }
     }
 
+    /// Stops or continues the reads for a request: with HTTP/1.1 on the connection, and with HTTP/2 on the stream.
+    func setReads(_ isOn: Bool, for operation: RequestOperation) {
+        guard let reader = readers.first(where: { $0.operation === operation }) else { return }
+        Self.setReads(isOn, on: isHTTP1 ? channel : reader.stream)
+    }
+
+    private static func setReads(_ isOn: Bool, on channel: Channel?) {
+        // this fails only if the channel is closed
+        try? channel?.syncOptions?.setOption(ChannelOptions.autoRead, value: isOn)
+        // a stream of HTTP/2 does not read again by itself
+        if isOn { channel?.read() }
+    }
+
     // takes a reader from its request
     private func end(_ reader: ResponseReader) {
         readers.removeAll { $0 === reader }
+        if isHTTP1, reader.operation?.isSuspended == true {
+            // the next request uses the connection; not now, because this can be inside a read
+            let channel = self.channel
+            loop.execute { Self.setReads(true, on: channel) }
+        }
         reader.operation?.connection = nil
         reader.operation = nil
     }
 
+    // a request got the head of its response
+    fileprivate func received(_ head: HTTPResponseHead, for operation: RequestOperation) {
+        do {
+            try operation.events?.head(ResponseHead(url: operation.message?.url, status: Int(head.status.code),
+                                                    headers: head.headers.map { ($0.name, $0.value) },
+                                                    tlsVersion: tlsVersion, httpVersion: isHTTP1 ? "http/1.1" : "h2"))
+        } catch { operation.finish(.failure(error)) }
+    }
+
     // a request got its complete response
-    fileprivate func completed(_ reader: ResponseReader, _ operation: RequestOperation, _ head: HTTPResponseHead, _ body: Data) {
+    fileprivate func completed(_ reader: ResponseReader, _ operation: RequestOperation, _ head: HTTPResponseHead) {
         end(reader)
-        operation.finish(.success(TransportResponse(url: operation.message?.url, status: Int(head.status.code),
-                                                    headers: head.headers.map { ($0.name, $0.value) }, body: body,
-                                                    tlsVersion: tlsVersion, httpVersion: isHTTP1 ? "http/1.1" : "h2")))
+        operation.finish(.success(()))
         if isHTTP1 {
             idleTimeout = min(pool?.idleTimeout ?? 0, Self.keepAliveTime(head.headers) ?? .infinity)
             guard Self.canKeep(head), idleTimeout > 0 else { return close() }
@@ -415,7 +440,7 @@ private final class FrameReader: ChannelInboundHandler {
     func errorCaught(context: ChannelHandlerContext, error: Error) { connection.close(error) }
 }
 
-// sends a request, and collects its response
+// sends a request, and gives the parts of its response to the app
 private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPClientResponsePart
     private let connection: Connection
@@ -427,7 +452,6 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
     private var sent: RequestOperation?
     private(set) var isWritten = false
     private var head: HTTPResponseHead?
-    private var bytes = Data()
 
     init(_ connection: Connection) { self.connection = connection }
 
@@ -436,7 +460,6 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
         sent = operation
         isWritten = false
         head = nil
-        bytes = Data()
     }
 
     func write(to channel: Channel) {
@@ -479,13 +502,14 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
             if (100..<200).contains(response.status.code) { return }
             guard head == nil else { return operation.finish(.failure(TransportError.badResponse)) }
             head = response
+            connection.received(response, for: operation)
         case .body(let chunk):
-            bytes.append(contentsOf: chunk.readableBytesView)
             // only the body is progress, as for any URLSession
             operation.progress()
+            operation.events?.body(Data(chunk.readableBytesView))
         case .end:
             guard let head else { return operation.finish(.failure(TransportError.badResponse)) }
-            connection.completed(self, operation, head, bytes)
+            connection.completed(self, operation, head)
         }
     }
 

@@ -34,11 +34,52 @@ package struct IndependentCheck: Sendable {
 /// Adds the protection of the package to a request. It can block.
 package typealias IndependentProcessing = @Sendable (URLRequest) throws -> URLRequest
 
+/// Stops and continues the transfer of a response. The transport that sends the request follows it.
+package final class IndependentFlow: @unchecked Sendable {
+    // the lock is held during the call, so that the calls are in order; a call must not wait
+    private let lock = NSLock()
+    private var isSuspended = false
+    private var change: (@Sendable (Bool) -> Void)?
+
+    package init() {}
+
+    /// Calls the closure with true when the transfer must stop, and with false when it continues.
+    package func start(_ change: @escaping @Sendable (Bool) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.change = change
+        if isSuspended { change(true) }
+    }
+
+    /// Releases the closure, when the request ends.
+    package func end() {
+        lock.lock()
+        change = nil
+        lock.unlock()
+    }
+
+    func set(isSuspended: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.isSuspended = isSuspended
+        change?(isSuspended)
+    }
+}
+
+/// The app side of one request. The calls come one at a time and in order.
+package struct IndependentClient: Sendable {
+    /// Gets the response when its head arrives.
+    package let response: @Sendable (HTTPURLResponse) -> Void
+    /// Gets each part of the body of the response.
+    package let data: @Sendable (Data) -> Void
+    package let flow: IndependentFlow
+}
+
 /// Sends the requests of one session.
 package protocol IndependentTransport: Sendable {
-    /// Sends a request. The transport processes the request of the app each time immediately before it sends it. The limit
-    /// is the longest time for the complete request.
-    func send(_ request: URLRequest, limit: TimeInterval, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data)
+    /// Sends a request, and returns when the response is complete. The transport processes the request of the app each time
+    /// immediately before it sends it. The limit is the longest time for the complete request.
+    func send(_ request: URLRequest, limit: TimeInterval, client: IndependentClient, process: @escaping IndependentProcessing) async throws
     /// Closes the connections. The transport sends no more requests.
     func end()
 }
@@ -75,9 +116,11 @@ struct IndependentRoute: Sendable {
 
     /// Sends a request and follows its redirects. The closure for the processing also gets the information if the URL is
     /// the one that the app wrote. The closure for a redirect gets the time that is left, and gives the request to send
-    /// next, or nil to keep the redirect response.
-    func execute(_ request: URLRequest, appURL: URL?, process: @escaping @Sendable (URLRequest, Bool) throws -> URLRequest,
-                 redirect: (HTTPURLResponse, URLRequest, TimeInterval) async throws -> URLRequest?) async throws -> (HTTPURLResponse, Data) {
+    /// next, or nil to keep the redirect response. The client gets only the response that is not followed. If processesTargets
+    /// is false, the targets of redirects are not processed.
+    func execute(_ request: URLRequest, appURL: URL?, processesTargets: Bool = true, client: IndependentClient,
+                 process: @escaping @Sendable (URLRequest, Bool) throws -> URLRequest,
+                 redirect: (HTTPURLResponse, URLRequest, TimeInterval) async throws -> URLRequest?) async throws {
         // the time does not count while the device sleeps, as in the transport
         let end = ProcessInfo.processInfo.systemUptime + resourceTimeout
         func timeLeft() throws -> TimeInterval {
@@ -89,20 +132,24 @@ struct IndependentRoute: Sendable {
         var count = 0
         while true {
             let isAppURL = count == 0 || (appURL != nil && request.url?.absoluteString == appURL?.absoluteString)
-            let (response, data) = try await send(request, limit: timeLeft()) { try process($0, isAppURL) }
-            guard let target = try Self.redirected(request, by: response) else { return (response, data) }
+            let isProcessed = count == 0 || processesTargets
+            let held = HeldRedirect()
+            try await send(request, limit: timeLeft(), client: held.client(before: client)) { isProcessed ? try process($0, isAppURL) : $0 }
+            // the client already has any other response
+            guard let response = held.response else { return }
+            guard let target = try Self.redirected(request, by: response) else { return held.give(to: client) }
             guard count < Self.redirectLimit else { throw URLError(.httpTooManyRedirects) }
             count += 1
-            guard let next = try await redirect(response, target, timeLeft()) else { return (response, data) }
+            guard let next = try await redirect(response, target, timeLeft()) else { return held.give(to: client) }
             request = next
         }
     }
 
-    private func send(_ request: URLRequest, limit: TimeInterval, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data) {
+    private func send(_ request: URLRequest, limit: TimeInterval, client: IndependentClient, process: @escaping IndependentProcessing) async throws {
         try Task.checkCancellation()
         try validate(request)
         do {
-            return try await transport.send(Self.sentForm(of: request), limit: limit, process: process)
+            try await transport.send(Self.sentForm(of: request), limit: limit, client: client, process: process)
         } catch let error as URLError where error.code == .serverCertificateUntrusted {
             throw ApproovRequestPathError.refusedConnection(to: request.url, cause: nil)
         }
@@ -114,13 +161,19 @@ extension IndependentRoute {
     /// The number of redirects that a request follows.
     static let redirectLimit = 20
 
+    /// Gets the Location of a redirect response, or nil if the response is not a redirect.
+    static func location(of response: HTTPURLResponse) -> String? {
+        guard [301, 302, 303, 307, 308].contains(response.statusCode), let location = response.value(forHTTPHeaderField: "Location"),
+              !location.isEmpty else { return nil }
+        return location
+    }
+
     /// Builds the request for the target of a redirect, from the request of the app and not from the processed one. It is
     /// nil if the response is not a redirect. It throws the error of URLSession if the Location is not a URL.
     static func redirected(_ request: URLRequest, by response: HTTPURLResponse) throws -> URLRequest? {
         var next = ApproovService.stripProtection(request)
         let status = response.statusCode
-        guard [301, 302, 303, 307, 308].contains(status), let url = next.url,
-              let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else { return nil }
+        guard let url = next.url, let location = location(of: response) else { return nil }
         guard let target = target(of: location, from: url) else { throw URLError(.cannotFindHost) }
         if status == 303 || (status < 303 && next.httpMethod == "POST") {
             next.httpMethod = "GET"
@@ -164,6 +217,27 @@ extension IndependentRoute {
         var allowed = CharacterSet(charactersIn: "!#$%&'()*+,-./:;=?@[]_~")
         allowed.insert(charactersIn: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
         return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
+    }
+}
+
+/// Keeps a redirect response in memory until the redirect is decided. The transport writes it before it returns, and the
+/// route reads it after that.
+private final class HeldRedirect: @unchecked Sendable {
+    private(set) var response: HTTPURLResponse?
+    private var data = Data()
+
+    /// Makes a client that gives each response that is not a redirect to the client of the app.
+    func client(before client: IndependentClient) -> IndependentClient {
+        return IndependentClient(response: { [self] in
+            if IndependentRoute.location(of: $0) == nil { client.response($0) } else { response = $0 }
+        }, data: { [self] in
+            if response == nil { client.data($0) } else { data.append($0) }
+        }, flow: client.flow)
+    }
+
+    func give(to client: IndependentClient) {
+        response.map(client.response)
+        if !data.isEmpty { client.data(data) }
     }
 }
 
@@ -220,33 +294,59 @@ extension ApproovService {
     }
 }
 
-/// One request with its redirects, whose response comes complete.
+/// One request with its redirects.
 final class IndependentExchange: ApproovExchange {
     private let job: Task<Void, Never>
+    private let flow: IndependentFlow
+    private let receiver: Receiver
 
-    init(route: IndependentRoute, request: URLRequest, appURL: URL?, process: @escaping @Sendable (URLRequest, Bool) throws -> URLRequest,
-         handler: ApproovExchangeHandler) {
-        job = Task.detached { [weak handler] in
-            do {
-                let (response, data) = try await route.execute(request, appURL: appURL, process: process) { response, target, time in
-                    let answer = RedirectAnswer()
-                    guard handler != nil else { throw CancellationError() }
-                    handler?.exchangeRedirected(response: response, to: target) { answer.give(.success($0)) }
-                    return try await answer.wait(atMost: time)
-                }
-                guard !Task.isCancelled, let handler else { return }
-                handler.exchangeReceived(response: response, isCacheable: false)
-                if !data.isEmpty { handler.exchangeReceived(data: data) }
-                handler.exchangeEnded(error: nil)
-            } catch {
-                if !Task.isCancelled { handler?.exchangeEnded(error: error) }
-            }
+    // holds the handler until the exchange is cancelled
+    private final class Receiver: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var current: ApproovExchangeHandler?
+
+        init(_ handler: ApproovExchangeHandler) { current = handler }
+
+        var handler: ApproovExchangeHandler? {
+            lock.lock()
+            defer { lock.unlock() }
+            return current
+        }
+
+        func end() {
+            lock.lock()
+            current = nil
+            lock.unlock()
         }
     }
 
-    func cancel() { job.cancel() }
-    // the response comes in one part, so there is nothing to stop
-    func suspend() {}
-    func resume() {}
+    init(route: IndependentRoute, request: URLRequest, appURL: URL?, processesTargets: Bool,
+         process: @escaping @Sendable (URLRequest, Bool) throws -> URLRequest, handler: ApproovExchangeHandler) {
+        let receiver = Receiver(handler), flow = IndependentFlow()
+        self.receiver = receiver
+        self.flow = flow
+        let client = IndependentClient(response: { receiver.handler?.exchangeReceived(response: $0, isCacheable: false) },
+                                       data: { receiver.handler?.exchangeReceived(data: $0) }, flow: flow)
+        job = Task.detached {
+            do {
+                try await route.execute(request, appURL: appURL, processesTargets: processesTargets, client: client,
+                                        process: process) { response, target, time in
+                    let answer = RedirectAnswer()
+                    guard let handler = receiver.handler else { throw CancellationError() }
+                    handler.exchangeRedirected(response: response, to: target) { answer.give(.success($0)) }
+                    return try await answer.wait(atMost: time)
+                }
+                receiver.handler?.exchangeEnded(error: nil)
+            } catch { receiver.handler?.exchangeEnded(error: error) }
+        }
+    }
+
+    func cancel() {
+        receiver.end()
+        job.cancel()
+    }
+
+    func suspend() { flow.set(isSuspended: true) }
+    func resume() { flow.set(isSuspended: false) }
 }
 #endif

@@ -45,13 +45,21 @@ public enum HTTPMode: Sendable {
     }
 }
 
-struct TransportResponse: Sendable {
+struct ResponseHead: Sendable {
     let url: URL?
     let status: Int
     let headers: [(String, String)]
-    let body: Data
     let tlsVersion: String
     let httpVersion: String
+}
+
+/// What happens to one request. The calls come on the event loop, and not after the request has ended.
+struct RequestEvents: Sendable {
+    /// Gets the head of the response. If it throws, the request fails with that error.
+    let head: @Sendable (ResponseHead) throws -> Void
+    /// Gets each part of the body of the response.
+    let body: @Sendable (Data) -> Void
+    let flow: IndependentFlow
 }
 
 /// The networks that a request does not permit.
@@ -207,15 +215,15 @@ final class Transport: Sendable {
         return .milliseconds(Int64((time > 0 ? min(time, longest) : longest) * 1000))
     }
 
-    /// Sends a request, and gets the complete response. The closure processes the request of the app on another thread when
-    /// the request has its place on a connection. The timeout of the request is the time without progress, and the limit is
-    /// the time for the complete request.
-    func send(_ request: URLRequest, limit: TimeInterval = 604_800, process: @escaping IndependentProcessing = { $0 }) async throws -> TransportResponse {
+    /// Sends a request, and returns when the response is complete. The closure processes the request of the app on another
+    /// thread when the request has its place on a connection. The timeout of the request is the time without progress, and
+    /// the limit is the time for the complete request.
+    func send(_ request: URLRequest, limit: TimeInterval, events: RequestEvents, process: @escaping IndependentProcessing) async throws {
         try Task.checkCancellation()
         // the limits of the session, before the request waits
         let written = try makeMessage(request)
         let server = written.server, limits = NetworkLimits(request)
-        let operation = RequestOperation(method: written.head.method, loop: loop, timeout: Transport.amount(request.timeoutInterval)) {
+        let operation = RequestOperation(method: written.head.method, loop: loop, timeout: Transport.amount(request.timeoutInterval), events: events) {
             let processed: URLRequest
             do { processed = try process(request) } catch { throw ProcessingError(cause: error) }
             let message = try self.makeMessage(processed)
@@ -223,14 +231,14 @@ final class Transport: Sendable {
             guard message.server == server else { throw TransportError.unsupportedRequest }
             return message
         }
-        return try await withTaskCancellationHandler {
+        try await withTaskCancellationHandler {
             loop.execute {
                 guard !operation.finished else { return }
                 guard let pool = self.servers.pool(for: server, limits) else { return operation.finish(.failure(CancellationError())) }
                 operation.start(limit: Transport.amount(limit))
                 pool.submit(operation)
             }
-            return try await operation.result.futureResult.get()
+            try await operation.result.futureResult.get()
         } onCancel: {
             loop.execute { operation.finish(.failure(CancellationError())) }
         }
@@ -327,13 +335,17 @@ final class RequestOperation: @unchecked Sendable {
     let process: @Sendable () throws -> Message
     /// The message that is sent, or nil before the processing.
     var message: Message?
-    let result: EventLoopPromise<TransportResponse>
+    let result: EventLoopPromise<Void>
+    /// What the app gets, or nil after the end.
+    private(set) var events: RequestEvents?
     /// The longest time without progress. The wait for a connection is not progress, as for any URLSession.
     let timeout: TimeAmount
     private var progressTimer: Scheduled<Void>?
     private var deadline = NIODeadline.now()
     private var limitTimer: Scheduled<Void>?
     private(set) var finished = false
+    /// The app does not want more of the response now.
+    private(set) var isSuspended = false
 
     weak var pool: ConnectionPool?
     /// The connection that opens for this request.
@@ -355,11 +367,12 @@ final class RequestOperation: @unchecked Sendable {
     /// The processing is complete at least once, so the package has the pins of a token fetch.
     var isProcessed = false
 
-    init(method: HTTPMethod, loop: EventLoop, timeout: TimeAmount, process: @escaping @Sendable () throws -> Message) {
+    init(method: HTTPMethod, loop: EventLoop, timeout: TimeAmount, events: RequestEvents, process: @escaping @Sendable () throws -> Message) {
         self.method = method
         self.process = process
-        result = loop.makePromise(of: TransportResponse.self)
+        result = loop.makePromise(of: Void.self)
         self.timeout = timeout
+        self.events = events
     }
 
     private func timer(_ time: TimeAmount) -> Scheduled<Void> {
@@ -369,6 +382,16 @@ final class RequestOperation: @unchecked Sendable {
     func start(limit: TimeAmount) {
         limitTimer = timer(limit)
         progress()
+        let loop = result.futureResult.eventLoop
+        events?.flow.start { [weak self] isSuspended in loop.execute { self?.suspend(isSuspended) } }
+    }
+
+    private func suspend(_ isSuspended: Bool) {
+        guard !finished, self.isSuspended != isSuspended else { return }
+        self.isSuspended = isSuspended
+        // the time does not count while the app reads
+        progress()
+        connection?.setReads(!isSuspended, for: self)
     }
 
     /// Starts the time without progress again.
@@ -377,7 +400,7 @@ final class RequestOperation: @unchecked Sendable {
     private func startTimer(_ time: TimeAmount) {
         progressTimer?.cancel()
         deadline = .now() + time
-        progressTimer = finished ? nil : timer(time)
+        progressTimer = finished || isSuspended ? nil : timer(time)
     }
 
     /// Runs the processing on another thread, whose time is not time without progress. Then calls back on the event loop,
@@ -397,12 +420,15 @@ final class RequestOperation: @unchecked Sendable {
         }
     }
 
-    func finish(_ outcome: Result<TransportResponse, Error>) {
+    func finish(_ outcome: Result<Void, Error>) {
         result.futureResult.eventLoop.preconditionInEventLoop()
         guard !finished else { return }
         finished = true
         progressTimer?.cancel()
         limitTimer?.cancel()
+        // these refer to the app side of the request, which refers to this object
+        events?.flow.end()
+        events = nil
         result.completeWith(outcome)
         pool?.remove(self)
         connection?.abandon(self)

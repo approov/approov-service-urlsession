@@ -29,9 +29,8 @@ extension ApproovService {
      * - It sends https requests to any host. An http request fails. The system loads other URLs, such as data: and file:,
      *   as for any URLSession.
      * - It removes a user name and a password from the URL of a request.
-     * - It supports data tasks with each method except CONNECT and TRACE. Any other task fails.
-     * - The body of a request and the body of a response are in memory. A body stream is not supported. The app gets the
-     *   body of the response in one part, when it is complete.
+     * - It supports data tasks and download tasks, with each method except CONNECT and TRACE. Any other task fails.
+     * - The body of a request is in memory. A body stream is not supported.
      * - It follows redirects to https URLs only. A redirect to any other URL fails.
      * - It has no cookies, no cache, no proxy, no HTTP authentication and no delegate of the session. A delegate of a task
      *   can follow, change or stop a redirect.
@@ -74,21 +73,11 @@ struct SessionTransport: IndependentTransport {
 
     func end() { try? transport.get().end() }
 
-    func send(_ request: URLRequest, limit: TimeInterval, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data) {
+    func send(_ request: URLRequest, limit: TimeInterval, client: IndependentClient, process: @escaping IndependentProcessing) async throws {
         guard let url = request.url else { throw URLError(.badURL) }
         do {
-            let result = try await transport.get().send(request, limit: limit, process: process)
-            var headers: [String: String] = [:]
-            for (name, value) in result.headers {
-                let key = name.lowercased()
-                // SwiftNIO keeps the spaces after a value, which are not part of it with HTTP/1.1
-                let value = result.httpVersion == "h2" ? value : value.trimmingCharacters(in: .whitespaces)
-                headers[key] = headers[key].map { $0 + ", " + value } ?? value
-            }
-            guard let response = HTTPURLResponse(url: result.url ?? url, statusCode: result.status,
-                    httpVersion: result.httpVersion == "h2" ? "HTTP/2" : "HTTP/1.1",
-                    headerFields: headers) else { throw URLError(.badServerResponse) }
-            return (response, result.body)
+            let events = RequestEvents(head: { client.response(try Self.response(from: $0, url: url)) }, body: client.data, flow: client.flow)
+            try await transport.get().send(request, limit: limit, events: events, process: process)
         } catch let error as ProcessingError {
             throw error.cause
         } catch let error as URLError {
@@ -116,6 +105,20 @@ struct SessionTransport: IndependentTransport {
             // the error of SwiftNIO is left out, because it can have data of the request
             throw URLError(.secureConnectionFailed)
         }
+    }
+
+    private static func response(from head: ResponseHead, url: URL) throws -> HTTPURLResponse {
+        let isHTTP2 = head.httpVersion == "h2"
+        var headers: [String: String] = [:]
+        for (name, value) in head.headers {
+            let key = name.lowercased()
+            // SwiftNIO keeps the spaces after a value, which are not part of it with HTTP/1.1
+            let value = isHTTP2 ? value : value.trimmingCharacters(in: .whitespaces)
+            headers[key] = headers[key].map { $0 + ", " + value } ?? value
+        }
+        guard let response = HTTPURLResponse(url: head.url ?? url, statusCode: head.status, httpVersion: isHTTP2 ? "HTTP/2" : "HTTP/1.1",
+                                             headerFields: headers) else { throw URLError(.badServerResponse) }
+        return response
     }
 }
 #endif

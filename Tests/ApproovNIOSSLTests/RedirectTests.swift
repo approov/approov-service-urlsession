@@ -59,11 +59,10 @@ private final class SlowRedirects: IndependentTransport, @unchecked Sendable {
     private var all: [TimeInterval] = []
     var limits: [TimeInterval] { lock.withLock { all } }
 
-    func send(_ request: URLRequest, limit: TimeInterval, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data) {
+    func send(_ request: URLRequest, limit: TimeInterval, client: IndependentClient, process: @escaping IndependentProcessing) async throws {
         lock.withLock { all.append(limit) }
         try await Task.sleep(nanoseconds: 400_000_000)
-        let response = HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: nil, headerFields: ["Location": "/next"])!
-        return (response, Data())
+        client.response(HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: nil, headerFields: ["Location": "/next"])!)
     }
     func end() {}
 }
@@ -435,7 +434,8 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
         let route = IndependentRoute(resourceTimeout: 1, transport: transport)
         let request = URLRequest(url: try XCTUnwrap(URL(string: "https://a.test/")))
         do {
-            _ = try await route.execute(request, appURL: request.url, process: { request, _ in request }, redirect: { _, next, _ in next })
+            let client = IndependentClient(response: { _ in XCTFail("the client got a redirect") }, data: { _ in }, flow: IndependentFlow())
+            try await route.execute(request, appURL: request.url, client: client, process: { request, _ in request }, redirect: { _, next, _ in next })
             XCTFail("the redirects have no limit")
         } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
         let limits = transport.limits

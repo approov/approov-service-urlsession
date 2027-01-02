@@ -25,6 +25,37 @@ import XCTest
 @testable import ApproovURLSessionNIOSSL
 @testable import ApproovURLSessionPackage
 
+/// A complete response of the transport.
+struct TransportResponse: Sendable {
+    let head: ResponseHead
+    let body: Data
+    var url: URL? { head.url }
+    var status: Int { head.status }
+    var headers: [(String, String)] { head.headers }
+    var tlsVersion: String { head.tlsVersion }
+    var httpVersion: String { head.httpVersion }
+}
+
+// collects the parts of a response
+private final class Collected: @unchecked Sendable {
+    private let lock = NSLock()
+    private var head: ResponseHead?
+    private var body = Data()
+    var response: TransportResponse? { lock.withLock { head.map { TransportResponse(head: $0, body: body) } } }
+    func set(_ head: ResponseHead) { lock.withLock { self.head = head } }
+    func append(_ data: Data) { lock.withLock { body.append(data) } }
+}
+
+extension Transport {
+    /// Sends a request, and gets the complete response.
+    func send(_ request: URLRequest, limit: TimeInterval = 604_800, process: @escaping IndependentProcessing = { $0 }) async throws -> TransportResponse {
+        let collected = Collected()
+        let events = RequestEvents(head: { collected.set($0) }, body: { collected.append($0) }, flow: IndependentFlow())
+        try await send(request, limit: limit, events: events, process: process)
+        return try XCTUnwrap(collected.response)
+    }
+}
+
 /// What the test server answers.
 struct Answer {
     var status = 200
@@ -34,6 +65,8 @@ struct Answer {
     var parts = ["ok"]
     /// Sent in place of the parts.
     var bytes: [UInt8]?
+    /// Sends a body of this size in place of the parts, each part of it when the one before is written.
+    var size: Int?
     /// The time before each part of the body.
     var pause: TimeInterval = 0
     /// If this is false, the server waits after the last part, and the body is not complete.
@@ -60,7 +93,7 @@ struct Answer {
     /// Sends the length of the body, also in the answer to HEAD, which has no body.
     var hasLength = true
 
-    var length: Int { bytes?.count ?? parts.reduce(isComplete ? 0 : 10) { $0 + $1.utf8.count } }
+    var length: Int { size ?? bytes?.count ?? parts.reduce(isComplete ? 0 : 10) { $0 + $1.utf8.count } }
     var hasBody: Bool { status != 204 && status != 304 }
 }
 
@@ -86,6 +119,7 @@ final class Capture: @unchecked Sendable {
     private var closes = Set<Int>()
     private var all = [ServerRequest]()
     private var mixed = false
+    private var sent = 0
 
     var requests: [ServerRequest] { lock.withLock { all } }
     var heads: [HTTPRequestHead] { requests.map { $0.head } }
@@ -99,6 +133,9 @@ final class Capture: @unchecked Sendable {
         get { lock.withLock { mixed } }
         set { lock.withLock { mixed = newValue } }
     }
+    /// The written bytes of the bodies that have a size.
+    var sentCount: Int { lock.withLock { sent } }
+    func addSent(_ count: Int) { lock.withLock { sent += count } }
     func channel(_ connection: Int) -> Channel { lock.withLock { channels[connection] } }
 
     func record(_ channel: Channel, _ head: HTTPRequestHead, _ body: String) -> ServerRequest {
@@ -129,7 +166,7 @@ typealias Respond = @Sendable (ServerRequest) -> Answer
 
 // sends the parts of a body, with a pause before each
 private func send(_ answer: Answer, isHead: Bool, on loop: EventLoop, part: @escaping (String) -> Void, end: @escaping () -> Void) {
-    if answer.bytes != nil { return end() }
+    if answer.bytes != nil || answer.size != nil { return end() }
     var parts = answer.hasBody && !isHead ? answer.parts[...] : []
     func next() {
         guard let first = parts.popFirst() else { return end() }
@@ -137,6 +174,18 @@ private func send(_ answer: Answer, isHead: Bool, on loop: EventLoop, part: @esc
         loop.scheduleTask(in: .milliseconds(Int64(answer.pause * 1000))) { part(first); next() }
     }
     next()
+}
+
+// sends a body of a size, and waits for each part
+private func send(size: Int, _ capture: Capture, on loop: EventLoop, write: @escaping (ByteBuffer, EventLoopPromise<Void>) -> Void,
+                  end: @escaping () -> Void = {}) {
+    guard size > 0 else { return end() }
+    let part = ByteBuffer(repeating: 97, count: min(size, 1 << 16)), written = loop.makePromise(of: Void.self)
+    written.futureResult.whenSuccess {
+        capture.addSent(part.readableBytes)
+        loop.execute { send(size: size - part.readableBytes, capture, on: loop, write: write, end: end) }
+    }
+    write(part, written)
 }
 
 private func close(_ channel: Channel, after pause: TimeInterval) {
@@ -208,6 +257,9 @@ private final class Recorder: ChannelInboundHandler {
             if answer.isComplete { self.isAnswering = false }
             write(out + (answer.isChunked && !isHead ? "0\r\n\r\n" : "") + answer.extra)
             if let bytes = answer.bytes, !isHead { context.writeAndFlush(self.wrapOutboundOut(ByteBuffer(bytes: bytes)), promise: nil) }
+            if let size = answer.size, !isHead {
+                send(size: size, self.capture, on: context.eventLoop, write: { context.writeAndFlush(self.wrapOutboundOut($0), promise: $1) })
+            }
             if answer.closes { return context.close(promise: nil) }
             self.answerNext(context)
         })
@@ -260,6 +312,11 @@ private final class StreamRecorder: ChannelInboundHandler {
         for (name, value) in answer.headers { headers.add(name: name, value: value) }
         let head = HTTPResponseHead(version: .http2, status: .init(statusCode: answer.status), headers: headers)
         context.writeAndFlush(wrapOutboundOut(.head(head)), promise: nil)
+        if let size = answer.size, !isHead {
+            return send(size: size, capture, on: context.eventLoop, write: {
+                context.writeAndFlush(self.wrapOutboundOut(.body(.byteBuffer($0))), promise: $1)
+            }, end: { context.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil) })
+        }
         send(answer, isHead: isHead, on: context.eventLoop, part: {
             context.writeAndFlush(self.wrapOutboundOut(.body(.byteBuffer(ByteBuffer(string: $0)))), promise: nil)
         }, end: {
