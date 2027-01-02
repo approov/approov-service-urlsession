@@ -207,10 +207,17 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
                                           digestsBody: !(appTask is URLSessionUploadTask), isCancelled: { self.isCancelled })
     }
 
-    var isCancelled: Bool {
+    private var isCancelled: Bool {
         lock.lock()
         defer { lock.unlock() }
         return isStopped || appTask?.state == .canceling || appTask?.state == .completed
+    }
+
+    var hasFailed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        // a data task that became a download is completed without an error, and its request continues
+        return isStopped || appTask?.state == .canceling || (appTask?.state == .completed && appTask?.error != nil)
     }
 
     private func send(_ request: URLRequest, priority: Float) {

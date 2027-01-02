@@ -21,7 +21,7 @@ import XCTest
 import ApproovURLSessionNIOSSL
 
 /// The delegate of one task. It gives the body streams, and keeps what the task reports.
-private final class UploadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+private class UploadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     typealias Redirect = (inout URLRequest) -> Void
     private let lock = NSLock()
     private var streams: [InputStream?]
@@ -73,6 +73,21 @@ private final class UploadDelegate: NSObject, URLSessionDataDelegate, @unchecked
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) { lock.withLock { received.append(data) } }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.withLock { failure = error as NSError?; isDone = true }
+    }
+}
+
+/// The delegate of a task that becomes a download when its response arrives.
+private final class DownloadingDelegate: UploadDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let fileLock = NSLock()
+    private var file: String?
+    /// The content of the complete file.
+    var content: String? { fileLock.withLock { file } }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) { completionHandler(.becomeDownload) }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        let content = (try? Data(contentsOf: location)).map { String(decoding: $0, as: UTF8.self) }
+        fileLock.withLock { file = content }
     }
 }
 
@@ -423,6 +438,28 @@ final class UploadTests: NIOSSLTestCase, @unchecked Sendable {
             XCTAssertEqual(server.capture.requests.map { $0.head.uri }, ["/early", "/next"], "\(http2)")
             // only a stream of HTTP/2 can be reset alone
             XCTAssertEqual(server.capture.requests.map { $0.connection }, http2 ? [0, 0] : [0, 1], "\(http2)")
+        }
+    }
+
+    // the data task is completed then, but the request and its body continue
+    func testAnUploadThatBecomesADownload() async throws {
+        try initialize()
+        // URLSession holds a response without a type
+        let answer = Answer(headers: [("Content-Type", "application/octet-stream")], parts: ["first", "second"], pause: 0.5)
+        try await each({ _ in answer }, answersHead: { _ in true }) { server, sessions, http2 in
+            for (index, session) in sessions.enumerated() {
+                let name = "\(index) \(http2)"
+                let (input, output) = try stream(thatStopsAfter: "hello world"), delegate = DownloadingDelegate(streams: [input])
+                let task = session.uploadTask(withStreamedRequest: request(server))
+                task.delegate = delegate
+                task.resume()
+                await wait("the download starts \(name)") { task.state == .completed }
+                XCTAssertFalse(delegate.isEnded, name)
+                output.close()
+                await wait("the end \(name)") { delegate.isEnded }
+                XCTAssertNil(delegate.error, name)
+                XCTAssertEqual(delegate.content, "firstsecond", name)
+            }
         }
     }
 }
