@@ -427,6 +427,57 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
         }
     }
 
+    // MARK: the body of a redirect
+
+    func testABodyOfARedirectThatStops() async throws {
+        try initialize()
+        try await each({ request in
+            guard request.head.uri == "/stops" else { return Answer() }
+            return Answer(status: 302, headers: [("Location", "/end"), ("Content-Type", "application/octet-stream")], parts: ["part"], isComplete: false)
+        }) { servers, sessions, http2 in
+            var request = servers[0].request(path: "/stops")
+            request.setValue(nil, forHTTPHeaderField: "Approov-Token")
+            request.timeoutInterval = 10
+            let (outcome, received) = try await compare(servers, sessions, request, "\(http2)")
+            XCTAssertEqual(outcome.status, 200, "\(http2)")
+            XCTAssertEqual(outcome.body, "ok", "\(http2)")
+            XCTAssertEqual(received.map { $0.uri }, ["/stops", "/end"], "\(http2)")
+            for session in sessions {
+                let next = await send(session, servers[0].request(path: "/next"))
+                XCTAssertEqual(next.body, "ok", "\(http2)")
+            }
+        }
+    }
+
+    func testALargeBodyOfARedirect() async throws {
+        try initialize()
+        let size = 60_000_000
+        try await each({ request in
+            guard request.head.uri == "/large" else { return Answer() }
+            return Answer(status: 302, headers: [("Location", "/end"), ("Content-Type", "application/octet-stream")], size: size)
+        }) { servers, sessions, http2 in
+            for (index, session) in sessions.enumerated() {
+                for isFollowed in [true, false] {
+                    let name = "session \(index) followed \(isFollowed) \(http2)"
+                    let capture = servers[0].capture, before = capture.sentCount, isStopped = Flag()
+                    let slow = RedirectDelegate { request, answer in
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) {
+                            isStopped.isSet = capture.sentCount - before < size / 2
+                            answer(isFollowed ? request : nil)
+                        }
+                    }
+                    var request = servers[0].request(path: "/large")
+                    request.setValue(nil, forHTTPHeaderField: "Approov-Token")
+                    let outcome = await send(session, request, slow)
+                    XCTAssertEqual(slow.seen.count, 1, name)
+                    XCTAssertTrue(isStopped.isSet, name)
+                    XCTAssertEqual(outcome.status, isFollowed ? 200 : 302, name)
+                    XCTAssertEqual(outcome.body?.utf8.count, isFollowed ? 2 : size, name)
+                }
+            }
+        }
+    }
+
     // MARK: the time
 
     func testTheLimitOfAllRedirectsTogether() async throws {

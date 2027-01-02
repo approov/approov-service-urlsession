@@ -136,20 +136,45 @@ struct IndependentRoute: Sendable {
             guard left > 0 else { throw URLError(.timedOut) }
             return left
         }
-        var request = request
+        var next: URLRequest? = request
         var count = 0
-        while true {
+        while let request = next {
             let isAppURL = count == 0 || (appURL != nil && request.url?.absoluteString == appURL?.absoluteString)
             let isProcessed = count == 0 || processesTargets
-            let held = HeldRedirect()
-            try await send(request, limit: timeLeft(), client: held.client(before: client)) { isProcessed ? try process($0, isAppURL) : $0 }
-            // the client already has any other response
-            guard let response = held.response else { return }
-            guard let target = try Self.redirected(request, by: response) else { return held.give(to: client) }
-            guard count < Self.redirectLimit else { throw URLError(.httpTooManyRedirects) }
+            let isLast = count == Self.redirectLimit
+            let limit = try timeLeft()
+            let held = HeldRedirect(client)
+            // an error ends the group, which cancels the request
+            next = try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    do {
+                        try await send(request, limit: limit, client: held.client) { isProcessed ? try process($0, isAppURL) : $0 }
+                        held.end(hasFailed: false)
+                    } catch {
+                        held.end(hasFailed: true)
+                        throw error
+                    }
+                }
+                if let response = await held.wait() {
+                    if let target = try Self.redirected(request, by: response) {
+                        if isLast { throw URLError(.httpTooManyRedirects) }
+                        if let followed = try await redirect(response, target, timeLeft()) {
+                            // the rest of the body is not necessary
+                            group.cancelAll()
+                            while await group.nextResult() != nil {}
+                            client.flow.set(isSuspended: false)
+                            return followed
+                        }
+                    }
+                    // the client can stop the transfer again when it gets the data
+                    client.flow.set(isSuspended: false)
+                    held.give()
+                }
+                // the client has the response, and gets the rest of it
+                try await group.waitForAll()
+                return nil
+            }
             count += 1
-            guard let next = try await redirect(response, target, timeLeft()) else { return held.give(to: client) }
-            request = next
         }
     }
 
@@ -229,24 +254,95 @@ extension IndependentRoute {
     }
 }
 
-/// Keeps a redirect response in memory until the redirect is decided. The transport writes it before it returns, and the
-/// route reads it after that.
+/// Holds a redirect response until the redirect is decided. Any other response goes to the client of the app.
 private final class HeldRedirect: @unchecked Sendable {
-    private(set) var response: HTTPURLResponse?
+    private let app: IndependentClient
+    private let lock = NSLock()
+    // the redirect response, and the part of its body that came before the transfer stopped
+    private var response: HTTPURLResponse?
     private var data = Data()
+    // the client of the app gets the response and the rest of its body
+    private var isGiven = false
+    private var isDecidable = false
+    private var hasFailed = false
+    private var continuation: CheckedContinuation<HTTPURLResponse?, Never>?
 
-    /// Makes a client that gives each response that is not a redirect to the client of the app.
-    func client(before client: IndependentClient) -> IndependentClient {
-        return IndependentClient(response: { [self] in
-            if IndependentRoute.location(of: $0) == nil { client.response($0) } else { response = $0 }
-        }, data: { [self] in
-            if response == nil { client.data($0) } else { data.append($0) }
-        }, needsBody: client.needsBody, sent: client.sent, flow: client.flow)
+    init(_ app: IndependentClient) { self.app = app }
+
+    /// The client for the transport.
+    var client: IndependentClient {
+        return IndependentClient(response: { self.received($0) }, data: { self.received($0) }, needsBody: app.needsBody, sent: app.sent,
+                                 flow: app.flow)
     }
 
-    func give(to client: IndependentClient) {
-        response.map(client.response)
-        if !data.isEmpty { client.data(data) }
+    private func received(_ response: HTTPURLResponse) {
+        let isRedirect = IndependentRoute.location(of: response) != nil
+        lock.lock()
+        if isRedirect { self.response = response } else { isGiven = true }
+        lock.unlock()
+        if !isRedirect { app.response(response) }
+    }
+
+    private func received(_ part: Data) {
+        lock.lock()
+        guard !isGiven else {
+            lock.unlock()
+            return app.data(part)
+        }
+        data.append(part)
+        lock.unlock()
+        // before the report, because the route can continue the transfer after it
+        app.flow.set(isSuspended: true)
+        report()
+    }
+
+    /// Tells that the request has ended. A redirect response that is not complete does not count, unless a part of its body
+    /// is here.
+    func end(hasFailed: Bool) {
+        lock.lock()
+        self.hasFailed = hasFailed
+        lock.unlock()
+        report()
+    }
+
+    // ends the wait of the route
+    private func report() {
+        lock.lock()
+        isDecidable = true
+        let waiting = continuation, redirect = self.redirect
+        continuation = nil
+        lock.unlock()
+        waiting?.resume(returning: redirect)
+    }
+
+    // the caller holds the lock
+    private var redirect: HTTPURLResponse? { return hasFailed && data.isEmpty ? nil : response }
+
+    /// Waits for the first part of the body of a redirect response, or for the end of the request. Gets the redirect
+    /// response, or nil if there is none. The request ends if its task is cancelled, and that also ends the wait.
+    func wait() async -> HTTPURLResponse? {
+        return await withCheckedContinuation { waiting in
+            lock.lock()
+            if isDecidable {
+                let redirect = self.redirect
+                lock.unlock()
+                waiting.resume(returning: redirect)
+            } else {
+                continuation = waiting
+                lock.unlock()
+            }
+        }
+    }
+
+    /// Gives the redirect response to the client of the app. The client then gets the rest of the body directly.
+    func give() {
+        // a part that comes now waits for the lock, so that the order does not change
+        lock.lock()
+        defer { lock.unlock() }
+        response.map(app.response)
+        if !data.isEmpty { app.data(data) }
+        data = Data()
+        isGiven = true
     }
 }
 
