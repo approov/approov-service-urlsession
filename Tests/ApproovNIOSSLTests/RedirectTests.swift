@@ -200,10 +200,12 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
                 XCTAssertEqual(outcome.status, status)
                 XCTAssertEqual(received.count, 1)
             }
-            for location in ["", "  "] {
-                let (outcome, _) = try await compare(servers, sessions, try redirect(servers[0], 302, location), "'\(location)' \(http2)")
-                XCTAssertEqual(outcome.status, 302)
-            }
+            let (empty, _) = try await compare(servers, sessions, try redirect(servers[0], 302, ""), "empty \(http2)")
+            XCTAssertEqual(empty.status, 302)
+            // spaces around a value are part of it only with HTTP/2
+            let (spaces, received) = try await compare(servers, sessions, try redirect(servers[0], 302, "  "), "spaces \(http2)")
+            XCTAssertEqual(spaces.status, http2 ? 200 : 302)
+            XCTAssertEqual(received.dropFirst().map { $0.uri }, http2 ? ["/r/%20%20"] : [])
             let (outcome, _) = try await compare(servers, sessions, servers[0].request(path: "/r/302"), "no location \(http2)")
             XCTAssertEqual(outcome.body, "moved")
         }
@@ -215,7 +217,7 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
             let other = "localhost:\(servers[1].port)"
             for (location, uri) in [("/end", "/end"), ("end", "/r/end"), ("x/../end", "/r/end"), ("./end", "/r/end"), ("/a/../b/./c", "/a/../b/./c"),
                                     // the target of this one is a redirect to k=1
-                                    ("?k=1", "/r/k=1"), ("  /end  ", "/end"), ("//\(other)/end", "/end"), ("https://\(other)", "/"),
+                                    ("?k=1", "/r/k=1"), ("  /end  ", http2 ? "/r/%20%20/end%20%20" : "/end"), ("//\(other)/end", "/end"), ("https://\(other)", "/"),
                                     ("https://\(other)?k=1", "/?k=1"), ("HTTPS://LOCALHOST:\(servers[1].port)/A", "/A"), ("/a%2fb?c=%2F", "/a%2fb?c=%2F"),
                                     ("/a b|c^d{e}\"<>", "/a%20b%7Cc%5Ed%7Be%7D%22%3C%3E"), ("/end#part", "/end"), ("/\u{FC}", "/%C3%BC"), ("/end?", "/end?")] {
                 var request = try redirect(servers[0], 302, location)
@@ -235,7 +237,33 @@ final class RedirectTests: NIOSSLTestCase, @unchecked Sendable {
                                    ("//b.test", "https://b.test/#old"), ("?x", "https://a.test:8443/b/c?x#old")] {
             XCTAssertEqual(IndependentRoute.target(of: location, from: url)?.absoluteString, target)
         }
-        XCTAssertNil(IndependentRoute.target(of: " ", from: url))
+    }
+
+    func testALocationThatIsNotAURL() async throws {
+        try initialize()
+        try await each { servers, sessions, http2 in
+            let (outcome, received) = try await compare(servers, sessions, try redirect(servers[0], 302, "http://["), "\(http2)")
+            XCTAssertEqual(outcome.code, .cannotFindHost)
+            XCTAssertEqual(received.count, 1)
+        }
+    }
+
+    // URLSession sends the old value to another server, so this case has no comparison
+    func testTheHostHeaderOfTheApp() async throws {
+        try initialize()
+        try await each { servers, sessions, http2 in
+            let host = "localhost:\(servers[0].port)"
+            for server in servers {
+                var request = try redirect(servers[0], 302, "https://localhost:\(server.port)/end")
+                request.setValue(host, forHTTPHeaderField: "Host")
+                let outcome = await send(sessions[1], request)
+                XCTAssertEqual(outcome.status, 200, "\(http2)")
+                let head = try XCTUnwrap(server.capture.heads.last)
+                XCTAssertEqual(head.uri, "/end")
+                XCTAssertEqual(head.headers["host"], ["localhost:\(server.port)"], "\(http2)")
+                try assertSigned(head, "\(http2)")
+            }
+        }
     }
 
     func testTheNumberOfRedirects() async throws {

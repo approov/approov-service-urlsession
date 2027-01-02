@@ -81,6 +81,8 @@ struct SessionTransport: IndependentTransport {
             var headers: [String: String] = [:]
             for (name, value) in result.headers {
                 let key = name.lowercased()
+                // SwiftNIO keeps the spaces after a value, which are not part of it with HTTP/1.1
+                let value = result.httpVersion == "h2" ? value : value.trimmingCharacters(in: .whitespaces)
                 headers[key] = headers[key].map { $0 + ", " + value } ?? value
             }
             guard let response = HTTPURLResponse(url: result.url ?? url, statusCode: result.status,

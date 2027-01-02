@@ -90,7 +90,7 @@ struct IndependentRoute: Sendable {
         while true {
             let isAppURL = count == 0 || (appURL != nil && request.url?.absoluteString == appURL?.absoluteString)
             let (response, data) = try await send(request, limit: timeLeft()) { try process($0, isAppURL) }
-            guard let target = Self.redirected(request, by: response) else { return (response, data) }
+            guard let target = try Self.redirected(request, by: response) else { return (response, data) }
             guard count < Self.redirectLimit else { throw URLError(.httpTooManyRedirects) }
             count += 1
             guard let next = try await redirect(response, target, timeLeft()) else { return (response, data) }
@@ -115,12 +115,13 @@ extension IndependentRoute {
     static let redirectLimit = 20
 
     /// Builds the request for the target of a redirect, from the request of the app and not from the processed one. It is
-    /// nil if the response is not a redirect.
-    static func redirected(_ request: URLRequest, by response: HTTPURLResponse) -> URLRequest? {
+    /// nil if the response is not a redirect. It throws the error of URLSession if the Location is not a URL.
+    static func redirected(_ request: URLRequest, by response: HTTPURLResponse) throws -> URLRequest? {
         var next = ApproovService.stripProtection(request)
         let status = response.statusCode
         guard [301, 302, 303, 307, 308].contains(status), let url = next.url,
-              let location = response.value(forHTTPHeaderField: "Location"), let target = target(of: location, from: url) else { return nil }
+              let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else { return nil }
+        guard let target = target(of: location, from: url) else { throw URLError(.cannotFindHost) }
         if status == 303 || (status < 303 && next.httpMethod == "POST") {
             next.httpMethod = "GET"
             next.httpBody = nil
@@ -128,7 +129,10 @@ extension IndependentRoute {
         }
         next.url = target
         next.setValue(nil, forHTTPHeaderField: "Authorization")
-        if origin(of: url) != origin(of: target) { next.setValue(nil, forHTTPHeaderField: "Origin") }
+        if origin(of: url) != origin(of: target) {
+            // a Host that the app sets is the one of the old server
+            for name in ["Origin", "Host"] { next.setValue(nil, forHTTPHeaderField: name) }
+        }
         return next
     }
 
@@ -136,10 +140,9 @@ extension IndependentRoute {
         return [url.scheme?.lowercased() ?? "", url.host?.lowercased() ?? "", String(url.port ?? 443)]
     }
 
-    /// Gets the URL of a Location header, or nil if the header is empty or is not a URL.
+    /// Gets the URL of a Location header, or nil if the header is not a URL.
     static func target(of location: String, from url: URL) -> URL? {
-        var text = location.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return nil }
+        var text = location
         if text.hasPrefix("/"), !text.hasPrefix("//"), var root = URLComponents(url: url, resolvingAgainstBaseURL: true) {
             // URLSession keeps the dot segments of a complete path, but URL removes them from a relative URL
             root.percentEncodedPath = ""
