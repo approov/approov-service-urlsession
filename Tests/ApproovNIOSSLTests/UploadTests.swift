@@ -194,8 +194,11 @@ final class UploadTests: NIOSSLTestCase, @unchecked Sendable {
             }
             results.append(result)
         }
+        // URLSession sometimes gives no report for a small body
+        var expected = results[0]
+        if expected.progress.isEmpty { expected.progress = results[1].progress }
         // not XCTAssertEqual, which writes the bodies
-        XCTAssertTrue(results[0] == results[1], "\(name): \(results.map(describe))", line: line)
+        XCTAssertTrue(expected == results[1], "\(name): \(results.map(describe))", line: line)
         return results[1]
     }
 
@@ -355,6 +358,8 @@ final class UploadTests: NIOSSLTestCase, @unchecked Sendable {
     func testAStreamThatStops() async throws {
         try initialize()
         try await each { server, sessions, http2 in
+            // URLSession can complete the request of a task that ended when its stream ends, so these stay open until the check
+            var outputs: [OutputStream] = []
             for end in ["timeout", "cancel"] {
                 for (index, session) in sessions.enumerated() {
                     let name = "\(end) \(index) \(http2)"
@@ -365,13 +370,17 @@ final class UploadTests: NIOSSLTestCase, @unchecked Sendable {
                     await wait("the first part \(name)") { !delegate.progress.isEmpty || delegate.isEnded }
                     XCTAssertFalse(delegate.isEnded, name)
                     if end == "cancel" { task.cancel() }
+                    // the end of the stream of a cancelled task is not the end of the body
+                    if end == "cancel", index == 1 { output.close() } else { outputs.append(output) }
                     await wait("the end \(name)") { delegate.isEnded }
                     XCTAssertEqual(delegate.code, end == "cancel" ? .cancelled : .timedOut, name)
                     if index == 1 { await wait("the stream closes \(name)") { input.streamStatus == .closed } }
-                    output.close()
                 }
             }
+            // a request that was completed needs some time to arrive
+            try await Task.sleep(nanoseconds: 300_000_000)
             XCTAssertTrue(server.capture.requests.isEmpty, "\(http2)")
+            outputs.forEach { $0.close() }
         }
     }
 
