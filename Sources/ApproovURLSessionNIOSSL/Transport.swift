@@ -72,11 +72,9 @@ struct RequestEvents: Sendable {
 }
 
 /// The networks that a request does not permit.
-struct NetworkLimits: OptionSet, Sendable {
+struct NetworkLimits: OptionSet, Hashable, Sendable {
     let rawValue: Int
     static let cellular = NetworkLimits(rawValue: 1), expensive = NetworkLimits(rawValue: 2), constrained = NetworkLimits(rawValue: 4)
-    /// Each set of limits, in the order of the raw values.
-    static let all = (0..<8).map { NetworkLimits(rawValue: $0) }
 }
 
 extension NetworkLimits {
@@ -139,8 +137,7 @@ struct Server: Hashable, Sendable {
 final class ServerPools: @unchecked Sendable {
     private let loop: EventLoop
     private let make: @Sendable (Server, NetworkLimits) -> ConnectionPool
-    // the pools of a server are in the order of the raw values of their limits
-    private var servers: [Server: [ConnectionPool]] = [:]
+    private var servers: [Server: [NetworkLimits: ConnectionPool]] = [:]
     private var isEnded = false
 
     init(loop: EventLoop, make: @escaping @Sendable (Server, NetworkLimits) -> ConnectionPool) {
@@ -151,16 +148,17 @@ final class ServerPools: @unchecked Sendable {
     /// Each pool that exists.
     var all: [ConnectionPool] {
         loop.preconditionInEventLoop()
-        return servers.values.flatMap { $0 }
+        return servers.values.flatMap { $0.values }
     }
 
-    /// Gets the pool for a request, or nil after the end.
+    /// Gets the pool for a request, or nil after the end. The first request that needs a pool makes it.
     func pool(for server: Server, _ limits: NetworkLimits) -> ConnectionPool? {
         loop.preconditionInEventLoop()
         guard !isEnded else { return nil }
-        let pools = servers[server] ?? NetworkLimits.all.map { make(server, $0) }
-        servers[server] = pools
-        return pools[limits.rawValue]
+        if let pool = servers[server]?[limits] { return pool }
+        let pool = make(server, limits)
+        servers[server, default: [:]][limits] = pool
+        return pool
     }
 
     func end() {

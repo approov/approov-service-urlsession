@@ -45,7 +45,9 @@ extension ApproovService {
      * The package processes a request when it has a connection, immediately before it sends the request. If the
      * connection is lost or the pins change before or after that, it can process the request again, and the request
      * decider can run more than once for one request. The request for the target of a redirect is a new request, which the
-     * package processes too.
+     * package processes too. The exception is a download from resume data. The target of its redirect gets no protection.
+     *
+     * If the body is a stream, the package gets the stream from the app before it processes the request.
      *
      * If no connection opens, the request fails with the error of the connection, such as cannotConnectToHost, and the
      * request decider can be skipped. If the package refuses the certificate of the server, it can process the request

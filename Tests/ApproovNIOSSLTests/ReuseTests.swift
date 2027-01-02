@@ -294,7 +294,7 @@ final class ReuseTests: NIOSSLTestCase, @unchecked Sendable {
             XCTFail("the transport has ended")
         } catch { XCTAssertTrue(error is CancellationError) }
         let count = try await transport.loop.submit { transport.pools.count }.get()
-        XCTAssertEqual(count, 8, "only the pools of the first server")
+        XCTAssertEqual(count, 1, "only the pool of the first request")
         for server in [server, other] { try await server.server.close().get() }
     }
 
