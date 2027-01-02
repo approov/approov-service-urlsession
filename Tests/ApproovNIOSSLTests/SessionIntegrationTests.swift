@@ -148,20 +148,6 @@ final class SessionIntegrationTests: NIOSSLTestCase, @unchecked Sendable {
         XCTAssertEqual(s.capture.connections, 1)
     }
 
-    func testGETReturnsRedirectWithoutFollowing() async throws {
-        try initialize()
-        let s = try await Loopback.start(answer: Answer(status: 302, headers: [("Location", "/other")], parts: []))
-        let client = session(s)
-        defer { client.invalidateAndCancel(); s.server.close(promise: nil) }
-        let url = try XCTUnwrap(s.request().url)
-        let (_, response) = try await client.data(from: url)
-        let http = try XCTUnwrap(response as? HTTPURLResponse)
-        XCTAssertEqual(http.statusCode, 302)
-        XCTAssertEqual(http.value(forHTTPHeaderField: "Location"), "/other")
-        XCTAssertEqual(s.capture.connections, 1)
-        XCTAssertTrue(String(decoding: s.capture.received, as: UTF8.self).lowercased().contains("approov-token: "))
-    }
-
     func testCancelOuterTaskDuringHandshake() async throws {
         try initialize()
         let s = try await Loopback.start(stall: true)

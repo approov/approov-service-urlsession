@@ -237,9 +237,9 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
         guard !isStopped else {
             return
         }
-        exchange = IndependentExchange(route: route, request: request, process: { [weak self] request in
+        exchange = IndependentExchange(route: route, request: request, appURL: appURL, process: { [weak self] request, isAppURL in
             guard let self else { throw URLError(.cancelled) }
-            return try self.process(request, substitutesQuery: true)
+            return try self.process(request, substitutesQuery: isAppURL)
         }, handler: self)
     }
     #endif
@@ -349,6 +349,13 @@ extension ApproovURLProtocol: ApproovExchangeHandler {
                 answer(next)
                 return
             }
+            #if os(iOS) && !targetEnvironment(macCatalyst) && SWIFT_PACKAGE
+            if self.context?.independent != nil {
+                // the route processes the request when it has a connection
+                answer(next)
+                return
+            }
+            #endif
             // the server writes the URL of a target, so its values are looked up as secure strings only if it is
             // the URL that the app wrote
             let substitutesQuery = self.appURL != nil && next.url?.absoluteString == self.appURL?.absoluteString

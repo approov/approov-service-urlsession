@@ -73,14 +73,132 @@ struct IndependentRoute: Sendable {
         if ["GET", "HEAD"].contains(method), request.httpBody?.isEmpty == false { throw URLError(.dataLengthExceedsMaximum) }
     }
 
-    func execute(_ request: URLRequest, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data) {
+    /// Sends a request and follows its redirects. The closure for the processing also gets the information if the URL is
+    /// the one that the app wrote. The closure for a redirect gets the time that is left, and gives the request to send
+    /// next, or nil to keep the redirect response.
+    func execute(_ request: URLRequest, appURL: URL?, process: @escaping @Sendable (URLRequest, Bool) throws -> URLRequest,
+                 redirect: (HTTPURLResponse, URLRequest, TimeInterval) async throws -> URLRequest?) async throws -> (HTTPURLResponse, Data) {
+        // the time does not count while the device sleeps, as in the transport
+        let end = ProcessInfo.processInfo.systemUptime + resourceTimeout
+        func timeLeft() throws -> TimeInterval {
+            let left = end - ProcessInfo.processInfo.systemUptime
+            guard left > 0 else { throw URLError(.timedOut) }
+            return left
+        }
+        var request = request
+        var count = 0
+        while true {
+            let isAppURL = count == 0 || (appURL != nil && request.url?.absoluteString == appURL?.absoluteString)
+            let (response, data) = try await send(request, limit: timeLeft()) { try process($0, isAppURL) }
+            guard let target = Self.redirected(request, by: response) else { return (response, data) }
+            guard count < Self.redirectLimit else { throw URLError(.httpTooManyRedirects) }
+            count += 1
+            guard let next = try await redirect(response, target, timeLeft()) else { return (response, data) }
+            request = next
+        }
+    }
+
+    private func send(_ request: URLRequest, limit: TimeInterval, process: @escaping IndependentProcessing) async throws -> (HTTPURLResponse, Data) {
         try Task.checkCancellation()
         try validate(request)
         do {
-            return try await transport.send(Self.sentForm(of: request), limit: resourceTimeout, process: process)
+            return try await transport.send(Self.sentForm(of: request), limit: limit, process: process)
         } catch let error as URLError where error.code == .serverCertificateUntrusted {
             throw ApproovRequestPathError.refusedConnection(to: request.url, cause: nil)
         }
+    }
+}
+
+/// The redirects, with the rules of URLSession.
+extension IndependentRoute {
+    /// The number of redirects that a request follows.
+    static let redirectLimit = 20
+
+    /// Builds the request for the target of a redirect, from the request of the app and not from the processed one. It is
+    /// nil if the response is not a redirect.
+    static func redirected(_ request: URLRequest, by response: HTTPURLResponse) -> URLRequest? {
+        var next = ApproovService.stripProtection(request)
+        let status = response.statusCode
+        guard [301, 302, 303, 307, 308].contains(status), let url = next.url,
+              let location = response.value(forHTTPHeaderField: "Location"), let target = target(of: location, from: url) else { return nil }
+        if status == 303 || (status < 303 && next.httpMethod == "POST") {
+            next.httpMethod = "GET"
+            next.httpBody = nil
+            for name in ["Content-Length", "Content-Type"] { next.setValue(nil, forHTTPHeaderField: name) }
+        }
+        next.url = target
+        next.setValue(nil, forHTTPHeaderField: "Authorization")
+        if origin(of: url) != origin(of: target) { next.setValue(nil, forHTTPHeaderField: "Origin") }
+        return next
+    }
+
+    private static func origin(of url: URL) -> [String] {
+        return [url.scheme?.lowercased() ?? "", url.host?.lowercased() ?? "", String(url.port ?? 443)]
+    }
+
+    /// Gets the URL of a Location header, or nil if the header is empty or is not a URL.
+    static func target(of location: String, from url: URL) -> URL? {
+        var text = location.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        if text.hasPrefix("/"), !text.hasPrefix("//"), var root = URLComponents(url: url, resolvingAgainstBaseURL: true) {
+            // URLSession keeps the dot segments of a complete path, but URL removes them from a relative URL
+            root.percentEncodedPath = ""
+            root.percentEncodedQuery = nil
+            root.fragment = nil
+            text = (root.string ?? "") + text
+        }
+        guard let resolved = URL(string: text, relativeTo: url) ?? URL(string: encoded(text), relativeTo: url),
+              var parts = URLComponents(url: resolved, resolvingAgainstBaseURL: true) else { return nil }
+        if parts.host != nil, parts.percentEncodedPath.isEmpty { parts.percentEncodedPath = "/" }
+        if parts.fragment == nil {
+            parts.percentEncodedFragment = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedFragment
+        }
+        return parts.url
+    }
+
+    // URL encodes the characters that a URL does not permit from iOS 17
+    private static func encoded(_ text: String) -> String {
+        var allowed = CharacterSet(charactersIn: "!#$%&'()*+,-./:;=?@[]_~")
+        allowed.insert(charactersIn: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+        return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
+    }
+}
+
+/// The answer of the app to a redirect. Only the first one counts.
+private final class RedirectAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<URLRequest?, Error>?
+    private var continuation: CheckedContinuation<URLRequest?, Error>?
+
+    func give(_ answer: Result<URLRequest?, Error>) {
+        lock.lock()
+        guard result == nil else { return lock.unlock() }
+        result = answer
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume(with: answer)
+    }
+
+    /// Waits for the answer. A cancel and the end of the time also end the wait.
+    func wait(atMost time: TimeInterval) async throws -> URLRequest? {
+        let timer = Task {
+            try await Task.sleep(nanoseconds: UInt64(time * 1_000_000_000))
+            give(.failure(URLError(.timedOut)))
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waiting in
+                lock.lock()
+                if let result {
+                    lock.unlock()
+                    waiting.resume(with: result)
+                } else {
+                    continuation = waiting
+                    lock.unlock()
+                }
+            }
+        } onCancel: { give(.failure(CancellationError())) }
     }
 }
 
@@ -99,14 +217,20 @@ extension ApproovService {
     }
 }
 
-/// One request, whose response comes complete.
+/// One request with its redirects, whose response comes complete.
 final class IndependentExchange: ApproovExchange {
     private let job: Task<Void, Never>
 
-    init(route: IndependentRoute, request: URLRequest, process: @escaping IndependentProcessing, handler: ApproovExchangeHandler) {
+    init(route: IndependentRoute, request: URLRequest, appURL: URL?, process: @escaping @Sendable (URLRequest, Bool) throws -> URLRequest,
+         handler: ApproovExchangeHandler) {
         job = Task.detached { [weak handler] in
             do {
-                let (response, data) = try await route.execute(request, process: process)
+                let (response, data) = try await route.execute(request, appURL: appURL, process: process) { response, target, time in
+                    let answer = RedirectAnswer()
+                    guard handler != nil else { throw CancellationError() }
+                    handler?.exchangeRedirected(response: response, to: target) { answer.give(.success($0)) }
+                    return try await answer.wait(atMost: time)
+                }
                 guard !Task.isCancelled, let handler else { return }
                 handler.exchangeReceived(response: response, isCacheable: false)
                 if !data.isEmpty { handler.exchangeReceived(data: data) }

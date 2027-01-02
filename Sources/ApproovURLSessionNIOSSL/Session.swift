@@ -32,8 +32,9 @@ extension ApproovService {
      * - It supports data tasks with each method except CONNECT and TRACE. Any other task fails.
      * - The body of a request and the body of a response are in memory. A body stream is not supported. The app gets the
      *   body of the response in one part, when it is complete.
-     * - It does not follow a redirect. The app gets the redirect response.
-     * - It has no cookies, no cache, no proxy, no HTTP authentication and no delegate.
+     * - It follows redirects to https URLs only. A redirect to any other URL fails.
+     * - It has no cookies, no cache, no proxy, no HTTP authentication and no delegate of the session. A delegate of a task
+     *   can follow, change or stop a redirect.
      * - It asks for a response without compression, unless the app sets Accept-Encoding. It does not decompress a response.
      * - Header values must be ASCII. A request that sets a header of the connection, such as Host, fails.
      * - It does not add a Content-Type to a POST request that does not have one.
@@ -41,7 +42,8 @@ extension ApproovService {
      *
      * The package processes a request when it has a connection, immediately before it sends the request. If the
      * connection is lost or the pins change before or after that, it can process the request again, and the request
-     * decider can run more than once for one request.
+     * decider can run more than once for one request. The request for the target of a redirect is a new request, which the
+     * package processes too.
      *
      * If no connection opens, the request fails with the error of the connection, such as cannotConnectToHost, and the
      * request decider can be skipped. If the package refuses the certificate of the server, it can process the request
