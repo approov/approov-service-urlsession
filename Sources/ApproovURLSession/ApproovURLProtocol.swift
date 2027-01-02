@@ -207,7 +207,7 @@ class ApproovURLProtocol: URLProtocol, @unchecked Sendable {
                                           digestsBody: !(appTask is URLSessionUploadTask), isCancelled: { self.isCancelled })
     }
 
-    private var isCancelled: Bool {
+    var isCancelled: Bool {
         lock.lock()
         defer { lock.unlock() }
         return isStopped || appTask?.state == .canceling || appTask?.state == .completed

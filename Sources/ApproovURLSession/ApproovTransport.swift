@@ -21,6 +21,8 @@ import ObjectiveC
 /// Gets what happens to a request that the transport sent. The calls come one at a time and in order. A call
 /// with an answer waits for it, and the answer can come from any thread.
 protocol ApproovExchangeHandler: AnyObject {
+    /// Tells if the app cancelled the task, or if the task ended. It can be read from any thread.
+    var isCancelled: Bool { get }
     /// The server redirects the request. The answer is the request to send next, or nil to keep the redirect response.
     func exchangeRedirected(response: HTTPURLResponse, to request: URLRequest, answer: @escaping (URLRequest?) -> Void)
     /// The server or the connection asks for a credential. It is a server trust challenge only while Approov protection is off.

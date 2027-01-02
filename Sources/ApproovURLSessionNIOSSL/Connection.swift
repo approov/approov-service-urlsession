@@ -558,6 +558,8 @@ private final class ResponseReader: ChannelInboundHandler, @unchecked Sendable {
                     }
                     channel.flush()
                 case .success(nil):
+                    // the app can close the stream of a cancelled task, and then the body is not complete
+                    guard operation.events?.flow.isCancelled() == false else { return operation.finish(.failure(CancellationError())) }
                     guard sent == length ?? sent else { return operation.finish(.failure(URLError(.requestBodyStreamExhausted))) }
                     self.sendEnd(for: operation, to: channel)
                 case .failure(let error):

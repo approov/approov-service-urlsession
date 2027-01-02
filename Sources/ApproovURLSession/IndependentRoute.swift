@@ -34,14 +34,17 @@ package struct IndependentCheck: Sendable {
 /// Adds the protection of the package to a request. It can block.
 package typealias IndependentProcessing = @Sendable (URLRequest) throws -> URLRequest
 
-/// Stops and continues the transfer of a response. The transport that sends the request follows it.
+/// Stops and continues the transfer of a response, and tells if the request is cancelled. The transport that sends the
+/// request follows it.
 package final class IndependentFlow: @unchecked Sendable {
+    /// Tells if the app cancelled the task, or if the task ended. The cancellation of the request can come later.
+    package let isCancelled: @Sendable () -> Bool
     // the lock is held during the call, so that the calls are in order; a call must not wait
     private let lock = NSLock()
     private var isSuspended = false
     private var change: (@Sendable (Bool) -> Void)?
 
-    package init() {}
+    package init(isCancelled: @escaping @Sendable () -> Bool = { false }) { self.isCancelled = isCancelled }
 
     /// Calls the closure with true when the transfer must stop, and with false when it continues.
     package func start(_ change: @escaping @Sendable (Bool) -> Void) {
@@ -328,7 +331,8 @@ final class IndependentExchange: ApproovExchange {
 
     init(route: IndependentRoute, request: URLRequest, appURL: URL?, processesTargets: Bool,
          process: @escaping @Sendable (URLRequest, Bool) throws -> URLRequest, handler: ApproovExchangeHandler) {
-        let receiver = Receiver(handler), flow = IndependentFlow()
+        let receiver = Receiver(handler)
+        let flow = IndependentFlow(isCancelled: { receiver.handler?.isCancelled ?? true })
         self.receiver = receiver
         self.flow = flow
         let client = IndependentClient(response: { receiver.handler?.exchangeReceived(response: $0, isCacheable: false) },
